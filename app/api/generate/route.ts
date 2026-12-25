@@ -1,8 +1,8 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { callAiJson } from "@/lib/ai";
+import { callAiJson, getAiApiKey } from "@/lib/ai";
 import { requireAuthenticatedUser } from "@/lib/auth";
-import { fallbackCourse, makeId } from "@/lib/course";
+import { fallbackCourse, fallbackExpandLessons, makeId } from "@/lib/course";
 import { checkRateLimit } from "@/lib/rate-limit";
 import type { Course, CourseNode } from "@/lib/types";
 
@@ -104,6 +104,28 @@ function attachIds(course: Omit<Course, "id" | "createdAt">): Course {
   };
 }
 
+function attachLessonIds(nodes: any[]): CourseNode[] {
+  return nodes.slice(0, 7).map((node) => ({
+    id: makeId("lesson"),
+    kind: "lesson" as const,
+    title: String(node?.title || "Untitled lesson"),
+    children: [],
+  }));
+}
+
+function expandLessonsFromGenerated(generated: any): CourseNode[] {
+  const nodes = Array.isArray(generated?.nodes) ? generated.nodes : [];
+  const lessons: any[] = [];
+  for (const node of nodes) {
+    if (node?.kind === "lesson" || !Array.isArray(node?.children) || node.children.length === 0) {
+      lessons.push(node);
+      continue;
+    }
+    lessons.push(...node.children);
+  }
+  return attachLessonIds(lessons.filter((node) => String(node?.title || "").trim()));
+}
+
 export async function POST(req: Request) {
   const auth = await requireAuthenticatedUser(req);
   if (!auth.ok) {
@@ -112,7 +134,7 @@ export async function POST(req: Request) {
 
   const parsed = requestSchema.safeParse(await req.json().catch(() => ({})));
   if (!parsed.success) {
-    return NextResponse.json({ error: parsed.error.flatten() }, { status: 400 });
+    return NextResponse.json({ error: "Invalid generate request" }, { status: 400 });
   }
 
   const rateLimit = checkRateLimit("generate", auth.user.id);
@@ -128,14 +150,40 @@ export async function POST(req: Request) {
 
   const { topic, audience, depth, format, parentPath } = parsed.data;
 
+  if (parentPath.length) {
+    const moduleTitle = parentPath[parentPath.length - 1] || topic;
+    if (!getAiApiKey()) {
+      return NextResponse.json({ course: { nodes: fallbackExpandLessons(topic, moduleTitle) } });
+    }
+
+    const prompt = `Expand this branch of a course on "${topic}" for ${audience}: ${parentPath.join(" > ")}. Generate 5-7 concrete child lessons. Return JSON with overview and nodes. Each node should be a lesson with kind "lesson", a title, and empty children.`;
+    const { generated, fatal } = await callAiJson(prompt, systemPrompt);
+
+    if (fatal) {
+      console.error("Branch expansion failed", { userId: auth.user.id, fatal });
+      return NextResponse.json(
+        { error: "Course generation service is temporarily unavailable. Please try again later." },
+        { status: 502 },
+      );
+    }
+
+    const lessons = generated ? expandLessonsFromGenerated(generated) : [];
+    if (!lessons.length) {
+      return NextResponse.json({
+        course: { nodes: fallbackExpandLessons(topic, moduleTitle) },
+        warning: "Could not expand this module, so fallback lessons were added.",
+      });
+    }
+
+    return NextResponse.json({ course: { nodes: lessons } });
+  }
+
   let course: Course;
 
-  if (!process.env.AI_API_KEY) {
+  if (!getAiApiKey()) {
     course = fallbackCourse(topic, audience, depth, format);
   } else {
-    const prompt = parentPath.length
-      ? `Expand this branch of a course on "${topic}" for ${audience}: ${parentPath.join(" > ")}. Generate 5-7 concrete child lessons or sublessons. Use the same JSON shape.`
-      : `Create a ${format} syllabus for "${topic}" for ${audience}. Requested depth: ${depth}. If depth is 2, you MUST produce exactly 7 modules with exactly 5 lessons in each module.`;
+    const prompt = `Create a ${format} syllabus for "${topic}" for ${audience}. Requested depth: ${depth}. If depth is 2, you MUST produce exactly 7 modules with exactly 5 lessons in each module.`;
 
     const { generated, attempts, fatal } = await callAiJson(prompt, systemPrompt);
 
@@ -168,7 +216,7 @@ export async function POST(req: Request) {
       nodes: Array.isArray(generated.nodes) ? generated.nodes : [],
     });
 
-    if (!parentPath.length && lessonCount(course) < (depth >= 2 ? 30 : 16)) {
+    if (lessonCount(course) < (depth >= 2 ? 30 : 16)) {
       course = fillSparseCourse(course);
       course.overview = `${course.overview} Additional modules and lessons were added to reach the requested course depth.`;
     }

@@ -10,7 +10,7 @@ An MVP for an AI-generated learning site: enter any topic, generate a nested syl
 - Expand any branch with AI
 - Mindmap visualization
 - Supabase-ready persistence
-- OpenAI-compatible AI API configuration
+- Gemini API generation through the OpenAI-compatible endpoint
 - Fallback demo generation when no AI key is configured
 
 ## Setup
@@ -28,11 +28,13 @@ NEXT_PUBLIC_SUPABASE_URL=...
 NEXT_PUBLIC_SUPABASE_ANON_KEY=...
 SUPABASE_SERVICE_ROLE_KEY=...
 AI_API_KEY=...
-AI_BASE_URL=https://api.openai.com/v1
-AI_MODEL=gpt-4o-mini
+AI_BASE_URL=https://generativelanguage.googleapis.com/v1beta/openai
+AI_MODEL=gemini-3.8-flash
+AI_FALLBACK_MODELS=gemini-3.5-flash-lite,gemini-3.1-flash-lite
+AI_MAX_TOKENS=8192
 ```
 
-If your AI provider is OpenAI-compatible, set `AI_BASE_URL` and `AI_MODEL` to that provider's values.
+`AI_API_KEY` is your Gemini API key from Google AI Studio. `GEMINI_API_KEY` also works if `AI_API_KEY` is empty.
 
 ## Supabase
 

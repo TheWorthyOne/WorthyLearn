@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { callAiJson } from "@/lib/ai";
+import { callAiJson, getAiApiKey } from "@/lib/ai";
 import { requireAuthenticatedUser } from "@/lib/auth";
 import { checkRateLimit } from "@/lib/rate-limit";
 import type { LessonContent } from "@/lib/types";
@@ -61,7 +61,7 @@ export async function POST(req: Request) {
 
   const parsed = requestSchema.safeParse(await req.json().catch(() => ({})));
   if (!parsed.success) {
-    return NextResponse.json({ error: parsed.error.flatten() }, { status: 400 });
+    return NextResponse.json({ error: "Invalid lesson request" }, { status: 400 });
   }
 
   const rateLimit = checkRateLimit("lesson", auth.user.id);
@@ -77,7 +77,7 @@ export async function POST(req: Request) {
 
   const { courseTitle, audience, moduleTitle, lessonTitle, lessonNumber } = parsed.data;
 
-  if (!process.env.AI_API_KEY) {
+  if (!getAiApiKey()) {
     return NextResponse.json({ lesson: fallbackLesson(courseTitle, moduleTitle, lessonTitle, audience) });
   }
 
