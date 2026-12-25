@@ -1,16 +1,17 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { callAiJson } from "@/lib/ai";
+import { requireAuthenticatedUser } from "@/lib/auth";
 import { fallbackCourse, makeId } from "@/lib/course";
-import { getSupabaseServiceClient } from "@/lib/supabase";
+import { checkRateLimit } from "@/lib/rate-limit";
 import type { Course, CourseNode } from "@/lib/types";
 
 const requestSchema = z.object({
-  topic: z.string().min(2).max(180),
-  audience: z.string().max(180).default("curious beginner"),
+  topic: z.string().trim().min(2).max(180),
+  audience: z.string().trim().max(180).default("curious beginner"),
   depth: z.coerce.number().int().min(1).max(5).default(2),
   format: z.enum(["course", "roadmap", "mindmap"]).default("course"),
-  parentPath: z.array(z.string()).default([]),
+  parentPath: z.array(z.string().trim().min(1).max(180)).max(10).default([]),
 });
 
 const systemPrompt = `You generate rigorous, roadmap.sh-style course syllabi. Return ONLY valid JSON with this exact shape:
@@ -104,9 +105,25 @@ function attachIds(course: Omit<Course, "id" | "createdAt">): Course {
 }
 
 export async function POST(req: Request) {
+  const auth = await requireAuthenticatedUser(req);
+  if (!auth.ok) {
+    return auth.response;
+  }
+
   const parsed = requestSchema.safeParse(await req.json().catch(() => ({})));
   if (!parsed.success) {
     return NextResponse.json({ error: parsed.error.flatten() }, { status: 400 });
+  }
+
+  const rateLimit = checkRateLimit("generate", auth.user.id);
+  if (!rateLimit.allowed) {
+    return NextResponse.json(
+      { error: "Too many requests. Please wait before trying again." },
+      {
+        status: 429,
+        headers: { "Retry-After": String(rateLimit.retryAfterSeconds) },
+      },
+    );
   }
 
   const { topic, audience, depth, format, parentPath } = parsed.data;
@@ -123,14 +140,22 @@ export async function POST(req: Request) {
     const { generated, attempts, fatal } = await callAiJson(prompt, systemPrompt);
 
     if (fatal) {
-      return NextResponse.json({ error: fatal }, { status: 502 });
+      console.error("Course generation failed", { userId: auth.user.id, fatal });
+      return NextResponse.json(
+        { error: "Course generation service is temporarily unavailable. Please try again later." },
+        { status: 502 },
+      );
     }
 
     if (!generated) {
+      console.warn("Course generation fell back after model attempts", {
+        userId: auth.user.id,
+        attemptsCount: attempts.length,
+      });
       course = fallbackCourse(topic, audience, depth, format);
       return NextResponse.json({
         course,
-        warning: `All configured AI models failed, so a fallback course was generated. Attempts: ${attempts.join(" | ")}`,
+        warning: "AI generation was temporarily unavailable, so a fallback course was generated.",
       });
     }
 
@@ -149,17 +174,19 @@ export async function POST(req: Request) {
     }
   }
 
-  const supabase = getSupabaseServiceClient();
-  if (supabase) {
-    await supabase.from("courses").insert({
-      id: course.id,
-      topic: course.topic,
-      audience: course.audience,
-      depth: course.depth,
-      format: course.format,
-      overview: course.overview,
-      content: course,
-    });
+  const { error: insertError } = await auth.supabase.from("courses").insert({
+    id: course.id,
+    user_id: auth.user.id,
+    topic: course.topic,
+    audience: course.audience,
+    depth: course.depth,
+    format: course.format,
+    overview: course.overview,
+    content: course,
+  });
+
+  if (insertError) {
+    console.error("Failed to persist course", { userId: auth.user.id, code: insertError.code });
   }
 
   return NextResponse.json({ course });

@@ -36,8 +36,13 @@ textarea:focus-visible {
 main { min-height: 100vh; }
 
 .hero { padding: 28px clamp(18px, 5vw, 72px) 54px; }
-nav { display: flex; justify-content: space-between; align-items: center; margin-bottom: 54px; }
+nav { display: flex; justify-content: space-between; align-items: center; gap: 16px; flex-wrap: wrap; margin-bottom: 54px; }
 .brand { font-weight: 900; letter-spacing: -.03em; font-size: 1.35rem; }
+.nav-actions { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.auth-user { color: var(--muted); font-size: .9rem; font-weight: 600; }
+.auth-heading { font-size: 1.5rem; letter-spacing: -.03em; margin: 4px 0 8px; }
+.auth-subtext { color: var(--muted); font-size: .92rem; line-height: 1.5; margin: 0; }
+.auth-notice { color: var(--accent-2); font-size: .92rem; font-weight: 600; margin: 0; }
 nav a { color: var(--muted); border: 1px solid var(--line-bg); padding: 10px 14px; border-radius: 999px; background: white; }
 .hero-grid { display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(320px, .75fr); gap: 44px; align-items: start; }
 .eyebrow { color: var(--accent); text-transform: uppercase; letter-spacing: .14em; font-size: .78rem; font-weight: 800; }
