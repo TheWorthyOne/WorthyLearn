@@ -1,6 +1,6 @@
 "use client";
 
-import { FormEvent, useState } from "react";
+import { FormEvent, KeyboardEvent, forwardRef, useEffect, useRef, useState } from "react";
 import { Course, CourseNode, LessonContent } from "@/lib/types";
 import { CourseTree } from "@/components/CourseTree";
 import { MindMap } from "@/components/MindMap";
@@ -24,6 +24,39 @@ export default function Home() {
   const [loading, setLoading] = useState(false);
   const [lessonLoading, setLessonLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const lessonReaderRef = useRef<HTMLElement>(null);
+  const outlineTabRef = useRef<HTMLButtonElement>(null);
+  const mapTabRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    if (!selectedLesson) return;
+    const readerEl = lessonReaderRef.current;
+    if (!readerEl) return;
+    readerEl.scrollIntoView({ behavior: "smooth", block: "start" });
+    readerEl.focus({ preventScroll: true });
+  }, [selectedLesson]);
+
+  function handleTabKeyDown(e: KeyboardEvent<HTMLButtonElement>) {
+    if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
+      e.preventDefault();
+      const nextView: View = view === "course" ? "mindmap" : "course";
+      setView(nextView);
+      if (nextView === "course") {
+        outlineTabRef.current?.focus();
+      } else {
+        mapTabRef.current?.focus();
+      }
+    } else if (e.key === "Home") {
+      e.preventDefault();
+      setView("course");
+      outlineTabRef.current?.focus();
+    } else if (e.key === "End") {
+      e.preventDefault();
+      setView("mindmap");
+      mapTabRef.current?.focus();
+    }
+  }
 
   function replaceBranch(current: Course, path: string[], newChildren: Course["nodes"]): Course {
     const visit = (nodes: Course["nodes"], remaining: string[]): Course["nodes"] => {
@@ -84,7 +117,6 @@ export default function Home() {
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Lesson generation failed");
       setSelectedLesson({ module, lesson, lessonNumber, content: data.lesson });
-      window.setTimeout(() => document.getElementById("lesson")?.scrollIntoView({ behavior: "smooth" }), 30);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Something went wrong");
     } finally {
@@ -92,8 +124,18 @@ export default function Home() {
     }
   }
 
+  const statusMessage = loading
+    ? "Generating course…"
+    : lessonLoading
+      ? "Generating full lesson…"
+      : "";
+
   return (
     <main>
+      <div className="sr-only" role="status" aria-live="polite" aria-atomic="true">
+        {statusMessage}
+      </div>
+
       <section className="hero">
         <nav>
           <div className="brand">WorthyLearn</div>
@@ -121,12 +163,28 @@ export default function Home() {
               Depth: {depth} <small>{depth === 2 ? "≈ 30-45 lessons" : depth > 2 ? "expanded course" : "compact course"}</small>
               <input type="range" min="1" max="5" value={depth} onChange={(e) => setDepth(Number(e.target.value))} />
             </label>
-            <div className="format-row">
-              <button type="button" className={view === "course" ? "active" : ""} onClick={() => setView("course")}>Course</button>
-              <button type="button" className={view === "mindmap" ? "active" : ""} onClick={() => setView("mindmap")}>Mindmap</button>
+            <div className="format-row" role="group" aria-label="Course format">
+              <button
+                type="button"
+                aria-pressed={view === "course"}
+                className={view === "course" ? "active" : ""}
+                onClick={() => setView("course")}
+              >
+                Course
+              </button>
+              <button
+                type="button"
+                aria-pressed={view === "mindmap"}
+                className={view === "mindmap" ? "active" : ""}
+                onClick={() => setView("mindmap")}
+              >
+                Mindmap
+              </button>
             </div>
             <button className="primary" disabled={loading || !topic.trim()}>{loading ? "Generating…" : "Generate course"}</button>
-            {error && <p className="error">{error}</p>}
+            <div className="alert-region" role="alert" aria-live="assertive" aria-atomic="true">
+              {error && <p className="error">{error}</p>}
+            </div>
           </form>
         </div>
       </section>
@@ -139,58 +197,92 @@ export default function Home() {
               <h2>{course.topic}</h2>
               <p>{course.overview}</p>
             </div>
-            <div className="tabs">
-              <button className={view === "course" ? "active" : ""} onClick={() => setView("course")}>Outline</button>
-              <button className={view === "mindmap" ? "active" : ""} onClick={() => setView("mindmap")}>Map</button>
+            <div className="tabs" role="tablist" aria-label="Syllabus view">
+              <button
+                ref={outlineTabRef}
+                id="tab-outline"
+                type="button"
+                role="tab"
+                aria-selected={view === "course"}
+                aria-controls="panel-outline"
+                tabIndex={view === "course" ? 0 : -1}
+                className={view === "course" ? "active" : ""}
+                onClick={() => setView("course")}
+                onKeyDown={handleTabKeyDown}
+              >
+                Outline
+              </button>
+              <button
+                ref={mapTabRef}
+                id="tab-map"
+                type="button"
+                role="tab"
+                aria-selected={view === "mindmap"}
+                aria-controls="panel-map"
+                tabIndex={view === "mindmap" ? 0 : -1}
+                className={view === "mindmap" ? "active" : ""}
+                onClick={() => setView("mindmap")}
+                onKeyDown={handleTabKeyDown}
+              >
+                Map
+              </button>
             </div>
           </div>
-          {view === "course" ? (
-            <CourseTree nodes={course.nodes} onExpand={(path) => generate(undefined, path)} onLessonSelect={openLesson} />
-          ) : (
-            <MindMap topic={course.topic} nodes={course.nodes} onLessonSelect={openLesson} />
-          )}
+          <div
+            id={view === "course" ? "panel-outline" : "panel-map"}
+            role="tabpanel"
+            aria-labelledby={view === "course" ? "tab-outline" : "tab-map"}
+          >
+            {view === "course" ? (
+              <CourseTree nodes={course.nodes} onExpand={(path) => generate(undefined, path)} onLessonSelect={openLesson} />
+            ) : (
+              <MindMap topic={course.topic} nodes={course.nodes} onLessonSelect={openLesson} />
+            )}
+          </div>
         </section>
       )}
 
       {selectedLesson && (
-        <LessonReader id="lesson" selected={selectedLesson} loading={lessonLoading} />
+        <LessonReader ref={lessonReaderRef} id="lesson" selected={selectedLesson} loading={lessonLoading} />
       )}
     </main>
   );
 }
 
-function LessonReader({ selected, loading, id }: { selected: SelectedLesson; loading: boolean; id: string }) {
-  const lesson = selected.content;
-  return (
-    <section id={id} className="lesson-reader">
-      <div className="lesson-meta">Lesson {selected.lessonNumber} of {selected.module.title.replace(/^Module\s+\d+\s*:\s*/i, "")}</div>
-      <h2>{lesson?.title || selected.lesson.title}</h2>
-      {loading && <p className="lede">Generating full lesson…</p>}
-      {lesson && (
-        <>
-          <p className="lesson-intro">{lesson.introduction}</p>
-          {lesson.diagram && <LessonDiagram diagram={lesson.diagram} />}
-          {lesson.sections.map((section) => (
-            <article key={section.heading} className="lesson-section">
-              <h3>{section.heading}</h3>
-              {section.body.split(/\n\n+/).map((paragraph) => <p key={paragraph}>{paragraph}</p>)}
+const LessonReader = forwardRef<HTMLElement, { selected: SelectedLesson; loading: boolean; id: string }>(
+  function LessonReader({ selected, loading, id }, ref) {
+    const lesson = selected.content;
+    return (
+      <section ref={ref} id={id} tabIndex={-1} className="lesson-reader">
+        <div className="lesson-meta">Lesson {selected.lessonNumber} of {selected.module.title.replace(/^Module\s+\d+\s*:\s*/i, "")}</div>
+        <h2>{lesson?.title || selected.lesson.title}</h2>
+        {loading && <p className="lede">Generating full lesson…</p>}
+        {lesson && (
+          <>
+            <p className="lesson-intro">{lesson.introduction}</p>
+            {lesson.diagram && <LessonDiagram diagram={lesson.diagram} />}
+            {lesson.sections.map((section) => (
+              <article key={section.heading} className="lesson-section">
+                <h3>{section.heading}</h3>
+                {section.body.split(/\n\n+/).map((paragraph) => <p key={paragraph}>{paragraph}</p>)}
+              </article>
+            ))}
+            <article className="lesson-section summary-box">
+              <h3>Summary</h3>
+              <p>{lesson.summary}</p>
             </article>
-          ))}
-          <article className="lesson-section summary-box">
-            <h3>Summary</h3>
-            <p>{lesson.summary}</p>
-          </article>
-          {lesson.checks.length > 0 && (
-            <article className="lesson-section">
-              <h3>Test your knowledge</h3>
-              <ol>{lesson.checks.map((check) => <li key={check}>{check}</li>)}</ol>
-            </article>
-          )}
-        </>
-      )}
-    </section>
-  );
-}
+            {lesson.checks.length > 0 && (
+              <article className="lesson-section">
+                <h3>Test your knowledge</h3>
+                <ol>{lesson.checks.map((check) => <li key={check}>{check}</li>)}</ol>
+              </article>
+            )}
+          </>
+        )}
+      </section>
+    );
+  },
+);
 
 function LessonDiagram({ diagram }: { diagram: NonNullable<LessonContent["diagram"]> }) {
   return (

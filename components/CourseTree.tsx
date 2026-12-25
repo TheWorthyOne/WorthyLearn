@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useId, useState } from "react";
 import { CourseNode } from "@/lib/types";
 
 type Props = {
@@ -35,31 +35,46 @@ function ModuleBlock({ module, moduleIndex, path, onExpand, onLessonSelect }: {
   onLessonSelect: (module: CourseNode, lesson: CourseNode, lessonNumber: string) => void;
 }) {
   const [open, setOpen] = useState(true);
+  const panelId = useId();
   const cleanTitle = module.title.replace(/^Module\s+\d+\s*:\s*/i, "");
 
   return (
     <section className="module-block">
-      <button className="module-heading" onClick={() => setOpen(!open)}>
-        <strong>Module {moduleIndex}: {cleanTitle}</strong>
-        <span>{module.children.length} lessons</span>
-      </button>
-      {open && (
-        <div className="lesson-list">
+      <h3 className="module-heading-wrap">
+        <button
+          type="button"
+          className="module-heading"
+          aria-expanded={open}
+          aria-controls={panelId}
+          onClick={() => setOpen(!open)}
+        >
+          <strong>Module {moduleIndex}: {cleanTitle}</strong>
+          <span>{module.children.length} lessons</span>
+        </button>
+      </h3>
+      <div id={panelId} className="module-panel" hidden={!open}>
+        <ol className="lesson-list">
           {module.children.map((lesson, lessonIndex) => {
             const lessonNumber = `${moduleIndex}.${lessonIndex + 1}`;
             return (
-              <div className="lesson-row" key={lesson.id}>
-                <button className="lesson-main" onClick={() => onLessonSelect(module, lesson, lessonNumber)}>
-                  <span>{lessonIndex + 1}</span>
-                  <span>{lesson.title}</span>
+              <li className="lesson-row" key={lesson.id}>
+                <button
+                  type="button"
+                  className="lesson-main"
+                  onClick={() => onLessonSelect(module, lesson, lessonNumber)}
+                >
+                  <span className="lesson-index">{lessonIndex + 1}</span>
+                  <span className="lesson-title">{lesson.title}</span>
+                  <span className="start-cue" aria-hidden="true">Start →</span>
                 </button>
-                <button className="start-btn" onClick={() => onLessonSelect(module, lesson, lessonNumber)}>Start →</button>
-              </div>
+              </li>
             );
           })}
-          <button className="expand-module" onClick={() => onExpand(path)}>Add more lessons to this module</button>
-        </div>
-      )}
+        </ol>
+        <button type="button" className="expand-module" onClick={() => onExpand(path)}>
+          Add more lessons to this module
+        </button>
+      </div>
     </section>
   );
 }

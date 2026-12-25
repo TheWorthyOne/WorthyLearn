@@ -10,28 +10,37 @@ type Props = {
 
 export function MindMap({ topic, nodes, onLessonSelect }: Props) {
   return (
-    <div className="roadmap-map" aria-label="Course mind map">
+    <section className="roadmap-map" aria-label="Course mind map">
       <div className="map-title">{topic}</div>
-      <div className="map-spine" />
+      <div className="map-spine" aria-hidden="true" />
       <div className="map-modules">
-        {nodes.map((module, moduleIndex) => (
-          <div className="map-module-row" key={module.id}>
-            <div className="map-lessons left">
-              {module.children.filter((_, i) => i % 2 === 0).map((lesson, i) => {
-                const originalIndex = i * 2;
-                return <button key={lesson.id} onClick={() => onLessonSelect(module, lesson, `${moduleIndex + 1}.${originalIndex + 1}`)}>{lesson.title}</button>;
-              })}
+        {nodes.map((module, moduleIndex) => {
+          const cleanTitle = module.title.replace(/^Module\s+\d+\s*:\s*/i, "");
+          return (
+            <div className="map-module-row" key={module.id}>
+              <h3 className="map-module">{cleanTitle}</h3>
+              <ol className="map-lessons">
+                {module.children.map((lesson, lessonIndex) => {
+                  const lessonNumber = `${moduleIndex + 1}.${lessonIndex + 1}`;
+                  return (
+                    <li
+                      key={lesson.id}
+                      className={lessonIndex % 2 === 0 ? "map-lesson left" : "map-lesson right"}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => onLessonSelect(module, lesson, lessonNumber)}
+                      >
+                        {lesson.title}
+                      </button>
+                    </li>
+                  );
+                })}
+              </ol>
             </div>
-            <div className="map-module">{module.title.replace(/^Module\s+\d+\s*:\s*/i, "")}</div>
-            <div className="map-lessons right">
-              {module.children.filter((_, i) => i % 2 === 1).map((lesson, i) => {
-                const originalIndex = i * 2 + 1;
-                return <button key={lesson.id} onClick={() => onLessonSelect(module, lesson, `${moduleIndex + 1}.${originalIndex + 1}`)}>{lesson.title}</button>;
-              })}
-            </div>
-          </div>
-        ))}
+          );
+        })}
       </div>
-    </div>
+    </section>
   );
 }
