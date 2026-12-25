@@ -4,6 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { POST } from "../app/api/generate/route";
 import { fallbackCourse } from "../lib/course";
+import { resetRateLimits } from "../lib/rate-limit";
 import type { CourseNode } from "../lib/types";
 
 const UNUSED_FIELDS = [
@@ -87,21 +88,42 @@ function estimateTokens(text: string): number {
   return Math.ceil(text.length / 4);
 }
 
+const TEST_AUTH_HEADERS = {
+  "content-type": "application/json",
+  authorization: "Bearer test-user-jwt",
+};
+
 async function withMockedAi<T>(
   aiPayload: unknown,
   fn: (capturedBodies: any[]) => Promise<T>,
 ): Promise<T> {
   const prevApiKey = process.env.AI_API_KEY;
   const prevSupabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const prevSupabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  const prevSupabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+  const prevSupabaseServiceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
   const origFetch = globalThis.fetch;
 
+  resetRateLimits();
   process.env.AI_API_KEY = "test-api-key";
-  delete process.env.NEXT_PUBLIC_SUPABASE_URL;
+  process.env.NEXT_PUBLIC_SUPABASE_URL = "http://supabase.test";
+  process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = "test-anon-key";
   delete process.env.SUPABASE_SERVICE_ROLE_KEY;
 
   const capturedBodies: any[] = [];
-  globalThis.fetch = (async (_input: any, init?: RequestInit) => {
+  globalThis.fetch = (async (input: any, init?: RequestInit) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : String(input?.url || "");
+    if (url.includes("/auth/v1/user")) {
+      return new Response(
+        JSON.stringify({ id: "00000000-0000-0000-0000-000000000001", email: "learner@example.com" }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }
+    if (url.includes("/rest/v1/courses")) {
+      return new Response(JSON.stringify([]), {
+        status: 201,
+        headers: { "content-type": "application/json" },
+      });
+    }
     if (init?.body && typeof init.body === "string") {
       capturedBodies.push(JSON.parse(init.body));
     }
@@ -119,8 +141,11 @@ async function withMockedAi<T>(
     globalThis.fetch = origFetch;
     if (prevApiKey === undefined) delete process.env.AI_API_KEY;
     else process.env.AI_API_KEY = prevApiKey;
-    if (prevSupabaseUrl !== undefined) process.env.NEXT_PUBLIC_SUPABASE_URL = prevSupabaseUrl;
-    if (prevSupabaseKey !== undefined) process.env.SUPABASE_SERVICE_ROLE_KEY = prevSupabaseKey;
+    if (prevSupabaseUrl === undefined) delete process.env.NEXT_PUBLIC_SUPABASE_URL;
+    else process.env.NEXT_PUBLIC_SUPABASE_URL = prevSupabaseUrl;
+    if (prevSupabaseAnonKey === undefined) delete process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+    else process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = prevSupabaseAnonKey;
+    if (prevSupabaseServiceKey !== undefined) process.env.SUPABASE_SERVICE_ROLE_KEY = prevSupabaseServiceKey;
   }
 }
 
@@ -131,7 +156,7 @@ test("systemPrompt and user prompts omit the four unused node fields for full ge
     const fullRes = await POST(
       new Request("http://localhost/api/generate", {
         method: "POST",
-        headers: { "content-type": "application/json" },
+        headers: TEST_AUTH_HEADERS,
         body: JSON.stringify({
           topic: "Renal Physiology",
           audience: "second-year medical student",
@@ -145,7 +170,7 @@ test("systemPrompt and user prompts omit the four unused node fields for full ge
     const expandRes = await POST(
       new Request("http://localhost/api/generate", {
         method: "POST",
-        headers: { "content-type": "application/json" },
+        headers: TEST_AUTH_HEADERS,
         body: JSON.stringify({
           topic: "Renal Physiology",
           audience: "second-year medical student",
@@ -198,7 +223,7 @@ test("attachIds via POST /api/generate omits unused fields on slim AI output", a
     const res = await POST(
       new Request("http://localhost/api/generate", {
         method: "POST",
-        headers: { "content-type": "application/json" },
+        headers: TEST_AUTH_HEADERS,
         body: JSON.stringify({
           topic: "Renal Physiology",
           audience: "medical student",
@@ -227,7 +252,7 @@ test("attachIds preserves optional legacy fields when legacy inputs provide them
     const res = await POST(
       new Request("http://localhost/api/generate", {
         method: "POST",
-        headers: { "content-type": "application/json" },
+        headers: TEST_AUTH_HEADERS,
         body: JSON.stringify({
           topic: "Renal Physiology",
           audience: "medical student",
@@ -270,38 +295,37 @@ test("fallbackCourse follows requested depth and keeps topic-specific lesson tit
 });
 
 test("branch expansion returns lesson nodes instead of whole fallback modules", async () => {
-  const prevApiKey = process.env.AI_API_KEY;
   const prevGeminiKey = process.env.GEMINI_API_KEY;
   const prevGoogleKey = process.env.GOOGLE_API_KEY;
-  delete process.env.AI_API_KEY;
   delete process.env.GEMINI_API_KEY;
   delete process.env.GOOGLE_API_KEY;
 
   try {
-    const res = await POST(
-      new Request("http://localhost/api/generate", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          topic: "Renal Physiology",
-          audience: "medical student",
-          depth: 2,
-          format: "course",
-          parentPath: ["Module 1: Glomerular Filtration"],
+    await withMockedAi(null, async () => {
+      delete process.env.AI_API_KEY;
+      const res = await POST(
+        new Request("http://localhost/api/generate", {
+          method: "POST",
+          headers: TEST_AUTH_HEADERS,
+          body: JSON.stringify({
+            topic: "Renal Physiology",
+            audience: "medical student",
+            depth: 2,
+            format: "course",
+            parentPath: ["Module 1: Glomerular Filtration"],
+          }),
         }),
-      }),
-    );
-    assert.equal(res.status, 200);
-    const { course } = await res.json();
-    assert.equal(course.nodes.length, 5);
-    for (const node of course.nodes) {
-      assert.equal(node.kind, "lesson");
-      assert.equal(node.children.length, 0);
-      assertSlimNode(node);
-    }
+      );
+      assert.equal(res.status, 200);
+      const { course } = await res.json();
+      assert.equal(course.nodes.length, 5);
+      for (const node of course.nodes) {
+        assert.equal(node.kind, "lesson");
+        assert.equal(node.children.length, 0);
+        assertSlimNode(node);
+      }
+    });
   } finally {
-    if (prevApiKey === undefined) delete process.env.AI_API_KEY;
-    else process.env.AI_API_KEY = prevApiKey;
     if (prevGeminiKey === undefined) delete process.env.GEMINI_API_KEY;
     else process.env.GEMINI_API_KEY = prevGeminiKey;
     if (prevGoogleKey === undefined) delete process.env.GOOGLE_API_KEY;
@@ -321,7 +345,7 @@ test("fallbackCourse and sparse-course padding emit slim nodes without unused fi
     const res = await POST(
       new Request("http://localhost/api/generate", {
         method: "POST",
-        headers: { "content-type": "application/json" },
+        headers: TEST_AUTH_HEADERS,
         body: JSON.stringify({
           topic: "Immunology",
           audience: "Step 1 student",

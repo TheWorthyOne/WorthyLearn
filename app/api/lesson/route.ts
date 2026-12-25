@@ -1,14 +1,16 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { callAiJson, getAiApiKey } from "@/lib/ai";
-import { LessonContent } from "@/lib/types";
+import { requireAuthenticatedUser } from "@/lib/auth";
+import { checkRateLimit } from "@/lib/rate-limit";
+import type { LessonContent } from "@/lib/types";
 
 const requestSchema = z.object({
-  courseTitle: z.string().min(2).max(220),
-  audience: z.string().max(180).default("curious learner"),
-  moduleTitle: z.string().min(2).max(220),
-  lessonTitle: z.string().min(2).max(220),
-  lessonNumber: z.string().optional(),
+  courseTitle: z.string().trim().min(2).max(220),
+  audience: z.string().trim().max(180).default("curious learner"),
+  moduleTitle: z.string().trim().min(2).max(220),
+  lessonTitle: z.string().trim().min(2).max(220),
+  lessonNumber: z.string().trim().max(32).optional(),
 });
 
 const systemPrompt = `You generate complete lesson pages for an AI course app. Return ONLY valid JSON:
@@ -52,9 +54,25 @@ function fallbackLesson(courseTitle: string, moduleTitle: string, lessonTitle: s
 }
 
 export async function POST(req: Request) {
+  const auth = await requireAuthenticatedUser(req);
+  if (!auth.ok) {
+    return auth.response;
+  }
+
   const parsed = requestSchema.safeParse(await req.json().catch(() => ({})));
   if (!parsed.success) {
     return NextResponse.json({ error: "Invalid lesson request" }, { status: 400 });
+  }
+
+  const rateLimit = checkRateLimit("lesson", auth.user.id);
+  if (!rateLimit.allowed) {
+    return NextResponse.json(
+      { error: "Too many requests. Please wait before trying again." },
+      {
+        status: 429,
+        headers: { "Retry-After": String(rateLimit.retryAfterSeconds) },
+      },
+    );
   }
 
   const { courseTitle, audience, moduleTitle, lessonTitle, lessonNumber } = parsed.data;
@@ -67,13 +85,21 @@ export async function POST(req: Request) {
   const { generated, attempts, fatal } = await callAiJson(prompt, systemPrompt);
 
   if (fatal) {
-    return NextResponse.json({ error: fatal }, { status: 502 });
+    console.error("Lesson generation failed", { userId: auth.user.id, fatal });
+    return NextResponse.json(
+      { error: "Lesson generation service is temporarily unavailable. Please try again later." },
+      { status: 502 },
+    );
   }
 
   if (!generated) {
+    console.warn("Lesson generation fell back after model attempts", {
+      userId: auth.user.id,
+      attemptsCount: attempts.length,
+    });
     return NextResponse.json({
       lesson: fallbackLesson(courseTitle, moduleTitle, lessonTitle, audience),
-      warning: "All configured AI models failed, so fallback lesson content was generated.",
+      warning: "AI generation was temporarily unavailable, so fallback lesson content was generated.",
     });
   }
 
