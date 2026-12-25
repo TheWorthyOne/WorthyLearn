@@ -3,7 +3,7 @@ import { z } from "zod";
 import { callAiJson } from "@/lib/ai";
 import { fallbackCourse, makeId } from "@/lib/course";
 import { getSupabaseServiceClient } from "@/lib/supabase";
-import { Course } from "@/lib/types";
+import type { Course, CourseNode } from "@/lib/types";
 
 const requestSchema = z.object({
   topic: z.string().min(2).max(180),
@@ -19,17 +19,9 @@ const systemPrompt = `You generate rigorous, roadmap.sh-style course syllabi. Re
   "nodes": [{
     "kind": "module",
     "title": "Module 1: string",
-    "summary": "string",
-    "learningObjectives": ["string"],
-    "estimatedMinutes": number,
-    "difficulty": "beginner" | "intermediate" | "advanced",
     "children": [{
       "kind": "lesson",
       "title": "string",
-      "summary": "string",
-      "learningObjectives": ["string"],
-      "estimatedMinutes": number,
-      "difficulty": "beginner" | "intermediate" | "advanced",
       "children": []
     }]
   }]
@@ -72,16 +64,36 @@ function fillSparseCourse(course: Course): Course {
 }
 
 function attachIds(course: Omit<Course, "id" | "createdAt">): Course {
-  const withIds = (nodes: any[], fallbackKind: "module" | "lesson" = "module"): any[] => nodes.map((node) => ({
-    id: makeId(node.kind === "lesson" || fallbackKind === "lesson" ? "lesson" : "module"),
-    kind: node.kind === "lesson" || fallbackKind === "lesson" ? "lesson" : "module",
-    title: String(node.title || "Untitled topic"),
-    summary: String(node.summary || ""),
-    learningObjectives: Array.isArray(node.learningObjectives) ? node.learningObjectives.map(String).slice(0, 6) : [],
-    estimatedMinutes: Number(node.estimatedMinutes || 25),
-    difficulty: ["beginner", "intermediate", "advanced"].includes(node.difficulty) ? node.difficulty : "beginner",
-    children: Array.isArray(node.children) ? withIds(node.children, "lesson") : [],
-  }));
+  const withIds = (nodes: any[], fallbackKind: "module" | "lesson" = "module"): CourseNode[] =>
+    nodes.map((node) => {
+      const kind: "module" | "lesson" =
+        node.kind === "lesson" || fallbackKind === "lesson" ? "lesson" : "module";
+      const result: CourseNode = {
+        id: makeId(kind),
+        kind,
+        title: String(node.title || "Untitled topic"),
+        children: Array.isArray(node.children) ? withIds(node.children, "lesson") : [],
+      };
+
+      if (typeof node.summary === "string" && node.summary.trim().length > 0) {
+        result.summary = node.summary;
+      }
+      if (Array.isArray(node.learningObjectives) && node.learningObjectives.length > 0) {
+        result.learningObjectives = node.learningObjectives.map(String).slice(0, 6);
+      }
+      if (typeof node.estimatedMinutes === "number" && Number.isFinite(node.estimatedMinutes)) {
+        result.estimatedMinutes = node.estimatedMinutes;
+      }
+      if (
+        node.difficulty === "beginner"
+        || node.difficulty === "intermediate"
+        || node.difficulty === "advanced"
+      ) {
+        result.difficulty = node.difficulty;
+      }
+
+      return result;
+    });
 
   return {
     id: makeId("course"),
@@ -106,7 +118,7 @@ export async function POST(req: Request) {
   } else {
     const prompt = parentPath.length
       ? `Expand this branch of a course on "${topic}" for ${audience}: ${parentPath.join(" > ")}. Generate 5-7 concrete child lessons or sublessons. Use the same JSON shape.`
-      : `Create a ${format} syllabus for "${topic}" for ${audience}. Requested depth: ${depth}. If depth is 2, you MUST produce exactly 7 modules with exactly 5 lessons in each module. Keep summaries concise so the JSON fits.`;
+      : `Create a ${format} syllabus for "${topic}" for ${audience}. Requested depth: ${depth}. If depth is 2, you MUST produce exactly 7 modules with exactly 5 lessons in each module.`;
 
     const { generated, attempts, fatal } = await callAiJson(prompt, systemPrompt);
 
