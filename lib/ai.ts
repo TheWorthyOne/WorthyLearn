@@ -39,7 +39,12 @@ export async function callAiJson(
   prompt: string,
   systemPrompt: string,
   validate?: (generated: any) => string | null,
+  signal?: AbortSignal,
 ) {
+  if (signal?.aborted) {
+    return { generated: null, attempts: [] as string[], aborted: true };
+  }
+
   const apiKey = process.env.AI_API_KEY;
   if (!apiKey) return { generated: null, attempts: ["No AI key configured"] };
 
@@ -49,8 +54,24 @@ export async function callAiJson(
   const attempts: string[] = [];
 
   for (const model of models) {
+    if (signal?.aborted) {
+      return { generated: null, attempts, aborted: true };
+    }
+
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 120_000);
+    let timedOut = false;
+    const timeout = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, 120_000);
+    const onCallerAbort = () => controller.abort(signal?.reason);
+
+    if (signal) {
+      signal.addEventListener("abort", onCallerAbort, { once: true });
+      if (signal.aborted) {
+        controller.abort(signal.reason);
+      }
+    }
 
     try {
       const aiRes = await fetch(`${baseUrl.replace(/\/$/, "")}/chat/completions`, {
@@ -71,14 +92,24 @@ export async function callAiJson(
         }),
       });
 
+      if (signal?.aborted) {
+        return { generated: null, attempts, aborted: true };
+      }
+
       if (!aiRes.ok) {
         const text = await aiRes.text();
+        if (signal?.aborted) {
+          return { generated: null, attempts, aborted: true };
+        }
         attempts.push(`${model}: ${text.slice(0, 240)}`);
         if (shouldTryNextModel(aiRes.status, text)) continue;
         return { generated: null, attempts, fatal: `AI request failed: ${text}` };
       }
 
       const data = await aiRes.json();
+      if (signal?.aborted) {
+        return { generated: null, attempts, aborted: true };
+      }
       const content = data.choices?.[0]?.message?.content || "{}";
       try {
         const generated = extractJson(content);
@@ -93,12 +124,16 @@ export async function callAiJson(
         attempts.push(`${model}: malformed JSON`);
       }
     } catch (err) {
-      const message = err instanceof Error && err.name === "AbortError"
+      if (signal?.aborted) {
+        return { generated: null, attempts, aborted: true };
+      }
+      const message = timedOut || (err instanceof Error && err.name === "AbortError")
         ? "timed out after 120 seconds"
         : "request could not be completed";
       attempts.push(`${model}: ${message}`);
     } finally {
       clearTimeout(timeout);
+      signal?.removeEventListener("abort", onCallerAbort);
     }
   }
 

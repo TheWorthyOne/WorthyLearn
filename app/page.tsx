@@ -28,6 +28,16 @@ export default function Home() {
   const lessonReaderRef = useRef<HTMLElement>(null);
   const outlineTabRef = useRef<HTMLButtonElement>(null);
   const mapTabRef = useRef<HTMLButtonElement>(null);
+  const lessonCacheRef = useRef<Map<string, LessonContent>>(new Map());
+  const lessonAbortRef = useRef<AbortController | null>(null);
+  const generateAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    return () => {
+      lessonAbortRef.current?.abort();
+      generateAbortRef.current?.abort();
+    };
+  }, []);
 
   useEffect(() => {
     if (!selectedLesson) return;
@@ -74,6 +84,14 @@ export default function Home() {
   async function generate(e?: FormEvent, parentPath: string[] = []) {
     e?.preventDefault();
     if (!topic.trim()) return;
+    if (generateAbortRef.current) return;
+
+    lessonAbortRef.current?.abort();
+    lessonAbortRef.current = null;
+    setLessonLoading(false);
+
+    const controller = new AbortController();
+    generateAbortRef.current = controller;
     setLoading(true);
     setError(null);
     setSelectedLesson(null);
@@ -81,24 +99,48 @@ export default function Home() {
       const res = await fetch("/api/generate", {
         method: "POST",
         headers: { "content-type": "application/json" },
+        signal: controller.signal,
         body: JSON.stringify({ topic, audience, depth, format: view, parentPath }),
       });
       const data = await res.json();
+      if (controller.signal.aborted || generateAbortRef.current !== controller) return;
       if (!res.ok) throw new Error(data.error || "Generation failed");
-      if (parentPath.length && course) {
-        setCourse(replaceBranch(course, parentPath, data.course.nodes));
+      if (parentPath.length) {
+        setCourse((prev) => (prev ? replaceBranch(prev, parentPath, data.course.nodes) : data.course));
       } else {
+        lessonCacheRef.current.clear();
         setCourse(data.course);
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Something went wrong");
+      if (controller.signal.aborted || (err instanceof Error && err.name === "AbortError")) return;
+      if (generateAbortRef.current === controller) {
+        setError(err instanceof Error ? err.message : "Something went wrong");
+      }
     } finally {
-      setLoading(false);
+      if (generateAbortRef.current === controller) {
+        generateAbortRef.current = null;
+        setLoading(false);
+      }
     }
   }
 
   async function openLesson(module: CourseNode, lesson: CourseNode, lessonNumber: string) {
     if (!course) return;
+
+    lessonAbortRef.current?.abort();
+    lessonAbortRef.current = null;
+
+    const cacheKey = JSON.stringify([course.id, module.title, lesson.title]);
+    const cached = lessonCacheRef.current.get(cacheKey);
+    if (cached) {
+      setSelectedLesson({ module, lesson, lessonNumber, content: cached });
+      setLessonLoading(false);
+      setError(null);
+      return;
+    }
+
+    const controller = new AbortController();
+    lessonAbortRef.current = controller;
     setSelectedLesson({ module, lesson, lessonNumber });
     setLessonLoading(true);
     setError(null);
@@ -106,6 +148,7 @@ export default function Home() {
       const res = await fetch("/api/lesson", {
         method: "POST",
         headers: { "content-type": "application/json" },
+        signal: controller.signal,
         body: JSON.stringify({
           courseTitle: course.topic,
           audience: course.audience,
@@ -115,12 +158,20 @@ export default function Home() {
         }),
       });
       const data = await res.json();
+      if (controller.signal.aborted || lessonAbortRef.current !== controller) return;
       if (!res.ok) throw new Error(data.error || "Lesson generation failed");
+      lessonCacheRef.current.set(cacheKey, data.lesson);
       setSelectedLesson({ module, lesson, lessonNumber, content: data.lesson });
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Something went wrong");
+      if (controller.signal.aborted || (err instanceof Error && err.name === "AbortError")) return;
+      if (lessonAbortRef.current === controller) {
+        setError(err instanceof Error ? err.message : "Something went wrong");
+      }
     } finally {
-      setLessonLoading(false);
+      if (lessonAbortRef.current === controller) {
+        lessonAbortRef.current = null;
+        setLessonLoading(false);
+      }
     }
   }
 
@@ -234,7 +285,12 @@ export default function Home() {
             aria-labelledby={view === "course" ? "tab-outline" : "tab-map"}
           >
             {view === "course" ? (
-              <CourseTree nodes={course.nodes} onExpand={(path) => generate(undefined, path)} onLessonSelect={openLesson} />
+              <CourseTree
+                nodes={course.nodes}
+                loading={loading}
+                onExpand={(path) => generate(undefined, path)}
+                onLessonSelect={openLesson}
+              />
             ) : (
               <MindMap topic={course.topic} nodes={course.nodes} onLessonSelect={openLesson} />
             )}

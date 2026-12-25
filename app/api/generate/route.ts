@@ -104,7 +104,14 @@ function attachIds(course: Omit<Course, "id" | "createdAt">): Course {
 }
 
 export async function POST(req: Request) {
+  if (req.signal?.aborted) {
+    return NextResponse.json({ error: "Request aborted" }, { status: 499 });
+  }
+
   const parsed = requestSchema.safeParse(await req.json().catch(() => ({})));
+  if (req.signal?.aborted) {
+    return NextResponse.json({ error: "Request aborted" }, { status: 499 });
+  }
   if (!parsed.success) {
     return NextResponse.json({ error: parsed.error.flatten() }, { status: 400 });
   }
@@ -120,7 +127,11 @@ export async function POST(req: Request) {
       ? `Expand this branch of a course on "${topic}" for ${audience}: ${parentPath.join(" > ")}. Generate 5-7 concrete child lessons or sublessons. Use the same JSON shape.`
       : `Create a ${format} syllabus for "${topic}" for ${audience}. Requested depth: ${depth}. If depth is 2, you MUST produce exactly 7 modules with exactly 5 lessons in each module.`;
 
-    const { generated, attempts, fatal } = await callAiJson(prompt, systemPrompt);
+    const { generated, attempts, fatal, aborted } = await callAiJson(prompt, systemPrompt, undefined, req.signal);
+
+    if (aborted || req.signal?.aborted) {
+      return NextResponse.json({ error: "Request aborted" }, { status: 499 });
+    }
 
     if (fatal) {
       return NextResponse.json({ error: fatal }, { status: 502 });
@@ -147,6 +158,10 @@ export async function POST(req: Request) {
       course = fillSparseCourse(course);
       course.overview = `${course.overview} Additional modules and lessons were added to reach the requested course depth.`;
     }
+  }
+
+  if (req.signal?.aborted) {
+    return NextResponse.json({ error: "Request aborted" }, { status: 499 });
   }
 
   const supabase = getSupabaseServiceClient();
