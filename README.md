@@ -38,7 +38,11 @@ AI_MAX_TOKENS=8192
 
 ## Supabase
 
-Run `supabase/schema.sql` in the Supabase SQL editor to create the `courses` table and RLS policies.
+Run `supabase/schema.sql` in the Supabase SQL editor to create the `courses` table and strict per-user RLS policies (`auth.uid() is not null and auth.uid() = user_id`).
+
+If upgrading an existing database that previously allowed `user_id IS NULL`, run `supabase/migrations/001_enforce_user_ownership_rls.sql` first to quarantine legacy unowned rows into `public.orphaned_courses_archive`, enforce `user_id NOT NULL`, and replace the RLS policies.
+
+When `NEXT_PUBLIC_SUPABASE_URL` is configured, users must sign in via Supabase Auth; `POST /api/generate` verifies the caller's Bearer token with Supabase Auth and inserts courses with the verified `user_id` using a user-scoped client (without bypassing RLS).
 
 ## Notes
 
