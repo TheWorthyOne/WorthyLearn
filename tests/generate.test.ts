@@ -156,6 +156,12 @@ test("systemPrompt and user prompts omit the four unused node fields for full ge
       }),
     );
     assert.equal(expandRes.status, 200);
+    const expanded = await expandRes.json();
+    assert.ok(expanded.course.nodes.length > 0);
+    assert.ok(expanded.course.nodes.length <= 7);
+    for (const node of expanded.course.nodes) {
+      assert.equal(node.kind, "lesson");
+    }
 
     assert.equal(capturedBodies.length, 2);
 
@@ -248,6 +254,61 @@ test("attachIds preserves optional legacy fields when legacy inputs provide them
   });
 });
 
+test("fallbackCourse follows requested depth and keeps topic-specific lesson titles", () => {
+  const compact = fallbackCourse("Immunology", "Step 1 student", 1, "course");
+  const standard = fallbackCourse("Immunology", "Step 1 student", 2, "course");
+  const expanded = fallbackCourse("Immunology", "Step 1 student", 4, "course");
+
+  assert.equal(compact.nodes.length, 5);
+  assert.equal(compact.nodes[0].children.length, 4);
+  assert.equal(standard.nodes.length, 7);
+  assert.equal(standard.nodes[0].children.length, 5);
+  assert.equal(expanded.nodes.length, 8);
+  assert.equal(expanded.nodes[0].children.length, 6);
+  assert.equal(standard.nodes[0].children[0].title.startsWith("Immunology:"), true);
+  assert.notEqual(standard.nodes[0].children[0].title, standard.nodes[0].children[1].title);
+});
+
+test("branch expansion returns lesson nodes instead of whole fallback modules", async () => {
+  const prevApiKey = process.env.AI_API_KEY;
+  const prevGeminiKey = process.env.GEMINI_API_KEY;
+  const prevGoogleKey = process.env.GOOGLE_API_KEY;
+  delete process.env.AI_API_KEY;
+  delete process.env.GEMINI_API_KEY;
+  delete process.env.GOOGLE_API_KEY;
+
+  try {
+    const res = await POST(
+      new Request("http://localhost/api/generate", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          topic: "Renal Physiology",
+          audience: "medical student",
+          depth: 2,
+          format: "course",
+          parentPath: ["Module 1: Glomerular Filtration"],
+        }),
+      }),
+    );
+    assert.equal(res.status, 200);
+    const { course } = await res.json();
+    assert.equal(course.nodes.length, 5);
+    for (const node of course.nodes) {
+      assert.equal(node.kind, "lesson");
+      assert.equal(node.children.length, 0);
+      assertSlimNode(node);
+    }
+  } finally {
+    if (prevApiKey === undefined) delete process.env.AI_API_KEY;
+    else process.env.AI_API_KEY = prevApiKey;
+    if (prevGeminiKey === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = prevGeminiKey;
+    if (prevGoogleKey === undefined) delete process.env.GOOGLE_API_KEY;
+    else process.env.GOOGLE_API_KEY = prevGoogleKey;
+  }
+});
+
 test("fallbackCourse and sparse-course padding emit slim nodes without unused fields", async () => {
   const fallback = fallbackCourse("Immunology", "Step 1 student", 2, "course");
   for (const node of collectNodes(fallback.nodes)) {
@@ -279,14 +340,14 @@ test("fallbackCourse and sparse-course padding emit slim nodes without unused fi
   });
 });
 
-test("benchmark: slim syllabus reduces JSON bytes and tokens by >=70% and stays well under 3,500 AI_MAX_TOKENS", () => {
+test("benchmark: slim syllabus reduces JSON bytes and tokens by >=70% and stays well under the AI_MAX_TOKENS default", () => {
   const aiSource = fs.readFileSync(path.resolve(import.meta.dirname, "../lib/ai.ts"), "utf8");
   assert.ok(
-    aiSource.includes("AI_MAX_TOKENS || 3500"),
-    "AI_MAX_TOKENS default cap must remain 3500 in lib/ai.ts",
+    aiSource.includes("AI_MAX_TOKENS || 8192"),
+    "AI_MAX_TOKENS default cap must remain 8192 in lib/ai.ts",
   );
 
-  const AI_MAX_TOKENS = 3500;
+  const AI_MAX_TOKENS = 8192;
   const depths = [
     { label: "depth 1 (5x4)", modules: 5, lessons: 4 },
     { label: "depth 2 (7x5)", modules: 7, lessons: 5 },
