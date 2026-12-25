@@ -1,6 +1,16 @@
+const GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai";
+
+export function getAiApiKey() {
+  return (process.env.AI_API_KEY || process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || "").trim();
+}
+
+export function getAiBaseUrl() {
+  return process.env.AI_BASE_URL || GEMINI_BASE_URL;
+}
+
 export function getModelLineup() {
-  const primary = process.env.AI_MODEL || "AdaptLLM/medicine-chat";
-  const fallbacks = (process.env.AI_FALLBACK_MODELS || "Henrychur/MMed-Llama-3-8B,baichuan-inc/Baichuan-M2-32B")
+  const primary = process.env.AI_MODEL || "gemini-3.8-flash";
+  const fallbacks = (process.env.AI_FALLBACK_MODELS || "gemini-3.5-flash-lite,gemini-3.1-flash-lite")
     .split(",")
     .map((model) => model.trim())
     .filter(Boolean);
@@ -9,11 +19,26 @@ export function getModelLineup() {
 }
 
 export function shouldTryNextModel(status: number, body: string) {
-  return status >= 500
+  return status === 404
+    || status === 429
+    || status >= 500
     || body.includes("capacity_exhausted")
     || body.includes("model_not_deployed")
     || body.includes("model_not_found")
-    || body.includes("temporarily at capacity");
+    || body.includes("temporarily at capacity")
+    || body.includes("RESOURCE_EXHAUSTED")
+    || body.includes("NOT_FOUND")
+    || body.includes("UNAVAILABLE");
+}
+
+function messageText(content: unknown) {
+  if (typeof content === "string") return content;
+  if (Array.isArray(content)) {
+    return content
+      .map((part) => (typeof part === "string" ? part : typeof part?.text === "string" ? part.text : ""))
+      .join("");
+  }
+  return "";
 }
 
 export function extractJson(text: string) {
@@ -40,19 +65,34 @@ export async function callAiJson(
   systemPrompt: string,
   validate?: (generated: any) => string | null,
 ) {
-  const apiKey = process.env.AI_API_KEY;
+  const apiKey = getAiApiKey();
   if (!apiKey) return { generated: null, attempts: ["No AI key configured"] };
 
-  const baseUrl = process.env.AI_BASE_URL || "https://api.openai.com/v1";
+  const baseUrl = getAiBaseUrl();
   const models = getModelLineup();
-  const maxTokens = Number(process.env.AI_MAX_TOKENS || 3500);
+  const maxTokens = Number(process.env.AI_MAX_TOKENS || 8192);
   const attempts: string[] = [];
+  const gemini = baseUrl.includes("generativelanguage.googleapis.com");
 
   for (const model of models) {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 120_000);
 
     try {
+      const payload: Record<string, unknown> = {
+        model,
+        messages: [
+          { role: "system", content: systemPrompt },
+          { role: "user", content: prompt },
+        ],
+        temperature: 0.35,
+        max_tokens: maxTokens,
+      };
+      if (gemini) {
+        payload.response_format = { type: "json_object" };
+        payload.reasoning_effort = process.env.AI_REASONING_EFFORT || "low";
+      }
+
       const aiRes = await fetch(`${baseUrl.replace(/\/$/, "")}/chat/completions`, {
         method: "POST",
         signal: controller.signal,
@@ -60,26 +100,19 @@ export async function callAiJson(
           "content-type": "application/json",
           authorization: `Bearer ${apiKey}`,
         },
-        body: JSON.stringify({
-          model,
-          messages: [
-            { role: "system", content: systemPrompt },
-            { role: "user", content: prompt },
-          ],
-          temperature: 0.35,
-          max_tokens: maxTokens,
-        }),
+        body: JSON.stringify(payload),
       });
 
       if (!aiRes.ok) {
         const text = await aiRes.text();
         attempts.push(`${model}: ${text.slice(0, 240)}`);
         if (shouldTryNextModel(aiRes.status, text)) continue;
-        return { generated: null, attempts, fatal: `AI request failed: ${text}` };
+        console.error("AI request failed", { model, status: aiRes.status, body: text.slice(0, 500) });
+        return { generated: null, attempts, fatal: "Course generation failed. Check the API key and model settings." };
       }
 
       const data = await aiRes.json();
-      const content = data.choices?.[0]?.message?.content || "{}";
+      const content = messageText(data.choices?.[0]?.message?.content) || "{}";
       try {
         const generated = extractJson(content);
         const validationError = validate?.(generated);
