@@ -126,7 +126,14 @@ function expandLessonsFromGenerated(generated: any): CourseNode[] {
 }
 
 export async function POST(req: Request) {
+  if (req.signal?.aborted) {
+    return NextResponse.json({ error: "Request aborted" }, { status: 499 });
+  }
+
   const parsed = requestSchema.safeParse(await req.json().catch(() => ({})));
+  if (req.signal?.aborted) {
+    return NextResponse.json({ error: "Request aborted" }, { status: 499 });
+  }
   if (!parsed.success) {
     return NextResponse.json({ error: "Invalid generate request" }, { status: 400 });
   }
@@ -140,7 +147,11 @@ export async function POST(req: Request) {
     }
 
     const prompt = `Expand this branch of a course on "${topic}" for ${audience}: ${parentPath.join(" > ")}. Generate 5-7 concrete child lessons. Return JSON with overview and nodes. Each node should be a lesson with kind "lesson", a title, and empty children.`;
-    const { generated, fatal } = await callAiJson(prompt, systemPrompt);
+    const { generated, fatal, aborted } = await callAiJson(prompt, systemPrompt, undefined, req.signal);
+
+    if (aborted || req.signal?.aborted) {
+      return NextResponse.json({ error: "Request aborted" }, { status: 499 });
+    }
 
     if (fatal) {
       return NextResponse.json({ error: fatal }, { status: 502 });
@@ -164,7 +175,11 @@ export async function POST(req: Request) {
   } else {
     const prompt = `Create a ${format} syllabus for "${topic}" for ${audience}. Requested depth: ${depth}. If depth is 2, you MUST produce exactly 7 modules with exactly 5 lessons in each module.`;
 
-    const { generated, fatal } = await callAiJson(prompt, systemPrompt);
+    const { generated, fatal, aborted } = await callAiJson(prompt, systemPrompt, undefined, req.signal);
+
+    if (aborted || req.signal?.aborted) {
+      return NextResponse.json({ error: "Request aborted" }, { status: 499 });
+    }
 
     if (fatal) {
       return NextResponse.json({ error: fatal }, { status: 502 });
@@ -191,6 +206,10 @@ export async function POST(req: Request) {
       course = fillSparseCourse(course);
       course.overview = `${course.overview} Additional modules and lessons were added to reach the requested course depth.`;
     }
+  }
+
+  if (req.signal?.aborted) {
+    return NextResponse.json({ error: "Request aborted" }, { status: 499 });
   }
 
   const supabase = getSupabaseServiceClient();

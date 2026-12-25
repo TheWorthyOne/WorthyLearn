@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { callAiJson, getAiApiKey } from "@/lib/ai";
-import { LessonContent } from "@/lib/types";
+import type { LessonContent } from "@/lib/types";
 
 const requestSchema = z.object({
   courseTitle: z.string().min(2).max(220),
@@ -52,7 +52,14 @@ function fallbackLesson(courseTitle: string, moduleTitle: string, lessonTitle: s
 }
 
 export async function POST(req: Request) {
+  if (req.signal?.aborted) {
+    return NextResponse.json({ error: "Request aborted" }, { status: 499 });
+  }
+
   const parsed = requestSchema.safeParse(await req.json().catch(() => ({})));
+  if (req.signal?.aborted) {
+    return NextResponse.json({ error: "Request aborted" }, { status: 499 });
+  }
   if (!parsed.success) {
     return NextResponse.json({ error: "Invalid lesson request" }, { status: 400 });
   }
@@ -64,7 +71,11 @@ export async function POST(req: Request) {
   }
 
   const prompt = `Course: ${courseTitle}\nAudience: ${audience}\nModule: ${moduleTitle}\nLesson: ${lessonTitle}\nLesson number: ${lessonNumber || ""}\nGenerate the full lesson page.`;
-  const { generated, attempts, fatal } = await callAiJson(prompt, systemPrompt);
+  const { generated, attempts, fatal, aborted } = await callAiJson(prompt, systemPrompt, undefined, req.signal);
+
+  if (aborted || req.signal?.aborted) {
+    return NextResponse.json({ error: "Request aborted" }, { status: 499 });
+  }
 
   if (fatal) {
     return NextResponse.json({ error: fatal }, { status: 502 });

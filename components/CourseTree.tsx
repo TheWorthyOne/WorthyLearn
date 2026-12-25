@@ -8,9 +8,10 @@ type Props = {
   selectedLessonId?: string;
   onExpand: (moduleId: string) => void;
   onLessonSelect: (module: CourseNode, lesson: CourseNode, lessonNumber: string) => void;
+  loading?: boolean;
 };
 
-export function CourseTree({ nodes, selectedLessonId, onExpand, onLessonSelect }: Props) {
+export function CourseTree({ nodes, selectedLessonId, loading = false, onExpand, onLessonSelect }: Props) {
   return (
     <div className="syllabus-list">
       {nodes.map((node, index) => (
@@ -19,6 +20,7 @@ export function CourseTree({ nodes, selectedLessonId, onExpand, onLessonSelect }
           module={node}
           moduleIndex={index + 1}
           selectedLessonId={selectedLessonId}
+          loading={loading}
           onExpand={onExpand}
           onLessonSelect={onLessonSelect}
         />
@@ -27,10 +29,11 @@ export function CourseTree({ nodes, selectedLessonId, onExpand, onLessonSelect }
   );
 }
 
-function ModuleBlock({ module, moduleIndex, selectedLessonId, onExpand, onLessonSelect }: {
+function ModuleBlock({ module, moduleIndex, selectedLessonId, loading, onExpand, onLessonSelect }: {
   module: CourseNode;
   moduleIndex: number;
   selectedLessonId?: string;
+  loading: boolean;
   onExpand: (moduleId: string) => void;
   onLessonSelect: (module: CourseNode, lesson: CourseNode, lessonNumber: string) => void;
 }) {
@@ -72,7 +75,7 @@ function ModuleBlock({ module, moduleIndex, selectedLessonId, onExpand, onLesson
             );
           })}
         </ol>
-        <button type="button" className="expand-module" onClick={() => onExpand(module.id)}>
+        <button type="button" className="expand-module" disabled={loading} onClick={() => onExpand(module.id)}>
           Add more lessons
         </button>
       </div>
