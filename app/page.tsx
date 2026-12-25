@@ -1,7 +1,10 @@
 "use client";
 
 import { FormEvent, KeyboardEvent, forwardRef, useEffect, useRef, useState } from "react";
+import type { Session } from "@supabase/supabase-js";
 import { Course, CourseNode, LessonContent } from "@/lib/types";
+import { getSupabaseBrowserClient } from "@/lib/supabase";
+import { AuthPanel } from "@/components/AuthPanel";
 import { CourseTree } from "@/components/CourseTree";
 import { MindMap } from "@/components/MindMap";
 
@@ -24,10 +27,41 @@ export default function Home() {
   const [loading, setLoading] = useState(false);
   const [lessonLoading, setLessonLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [session, setSession] = useState<Session | null>(null);
+  const [supabaseEnabled, setSupabaseEnabled] = useState(false);
+  const [showAuthPanel, setShowAuthPanel] = useState(false);
 
   const lessonReaderRef = useRef<HTMLElement>(null);
   const outlineTabRef = useRef<HTMLButtonElement>(null);
   const mapTabRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    const supabase = getSupabaseBrowserClient();
+    if (!supabase) return;
+    setSupabaseEnabled(true);
+
+    let active = true;
+    supabase.auth.getSession().then(({ data }) => {
+      if (!active) return;
+      setSession(data.session ?? null);
+      if (!data.session) {
+        setShowAuthPanel(true);
+      }
+    });
+
+    const { data: listener } = supabase.auth.onAuthStateChange((_event, nextSession) => {
+      setSession(nextSession);
+      if (nextSession) {
+        setShowAuthPanel(false);
+        setError(null);
+      }
+    });
+
+    return () => {
+      active = false;
+      listener.subscription.unsubscribe();
+    };
+  }, []);
 
   useEffect(() => {
     if (!selectedLesson) return;
@@ -71,6 +105,14 @@ export default function Home() {
     return { ...current, nodes: visit(current.nodes, path) };
   }
 
+  async function handleSignOut() {
+    const supabase = getSupabaseBrowserClient();
+    if (!supabase) return;
+    await supabase.auth.signOut();
+    setSession(null);
+    setShowAuthPanel(true);
+  }
+
   async function generate(e?: FormEvent, parentPath: string[] = []) {
     e?.preventDefault();
     if (!topic.trim()) return;
@@ -78,12 +120,28 @@ export default function Home() {
     setError(null);
     setSelectedLesson(null);
     try {
+      const headers: Record<string, string> = { "content-type": "application/json" };
+      const supabase = getSupabaseBrowserClient();
+      if (supabase) {
+        const { data: sessionData } = await supabase.auth.getSession();
+        const accessToken = sessionData.session?.access_token ?? session?.access_token;
+        if (!accessToken) {
+          setShowAuthPanel(true);
+          throw new Error("Please sign in to generate and save courses.");
+        }
+        headers.authorization = `Bearer ${accessToken}`;
+      }
+
       const res = await fetch("/api/generate", {
         method: "POST",
-        headers: { "content-type": "application/json" },
+        headers,
         body: JSON.stringify({ topic, audience, depth, format: view, parentPath }),
       });
       const data = await res.json();
+      if (res.status === 401) {
+        setShowAuthPanel(true);
+        throw new Error(data.error || "Please sign in to generate and save courses.");
+      }
       if (!res.ok) throw new Error(data.error || "Generation failed");
       if (parentPath.length && course) {
         setCourse(replaceBranch(course, parentPath, data.course.nodes));
@@ -139,8 +197,31 @@ export default function Home() {
       <section className="hero">
         <nav>
           <div className="brand">WorthyLearn</div>
-          <a href="#build">Build a course</a>
+          <div className="nav-actions">
+            <a href="#build">Build a course</a>
+            {supabaseEnabled && (
+              session?.user ? (
+                <div className="nav-auth">
+                  <span className="auth-user">{session.user.email ?? "Signed in"}</span>
+                  <button type="button" className="auth-btn" onClick={handleSignOut}>
+                    Sign out
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  className="auth-btn"
+                  onClick={() => setShowAuthPanel((prev) => !prev)}
+                >
+                  {showAuthPanel ? "Hide sign in" : "Sign in"}
+                </button>
+              )
+            )}
+          </div>
         </nav>
+        {supabaseEnabled && !session && showAuthPanel && (
+          <AuthPanel onSuccess={() => setShowAuthPanel(false)} />
+        )}
         <div className="hero-grid">
           <div>
             <p className="eyebrow">AI generated syllabus + mindmap</p>

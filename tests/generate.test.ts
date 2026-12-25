@@ -318,3 +318,226 @@ test("benchmark: slim syllabus reduces JSON bytes and tokens by >=70% and stays 
     );
   }
 });
+
+test("supabase/schema.sql enforces NOT NULL user_id and strict owner-only RLS policies", () => {
+  const schemaPath = path.resolve(import.meta.dirname, "../supabase/schema.sql");
+  const schemaSql = fs.readFileSync(schemaPath, "utf8");
+
+  assert.match(
+    schemaSql,
+    /user_id\s+uuid\s+not\s+null\s+references\s+auth\.users\(id\)\s+on\s+delete\s+cascade/i,
+    "schema.sql must define user_id as NOT NULL referencing auth.users(id)",
+  );
+  assert.equal(
+    /user_id\s+is\s+null/i.test(schemaSql),
+    false,
+    "schema.sql must not contain any 'user_id is null' clause",
+  );
+  assert.match(
+    schemaSql,
+    /create\s+policy\s+"Users can read their own courses"[\s\S]*?for\s+select[\s\S]*?using\s*\(\s*auth\.uid\(\)\s+is\s+not\s+null\s+and\s+auth\.uid\(\)\s*=\s*user_id\s*\)/i,
+    "SELECT RLS policy must enforce auth.uid() is not null and auth.uid() = user_id",
+  );
+  assert.match(
+    schemaSql,
+    /create\s+policy\s+"Users can insert their own courses"[\s\S]*?for\s+insert[\s\S]*?with\s+check\s*\(\s*auth\.uid\(\)\s+is\s+not\s+null\s+and\s+auth\.uid\(\)\s*=\s*user_id\s*\)/i,
+    "INSERT RLS policy must enforce auth.uid() is not null and auth.uid() = user_id",
+  );
+
+  const migrationPath = path.resolve(
+    import.meta.dirname,
+    "../supabase/migrations/001_enforce_user_ownership_rls.sql",
+  );
+  assert.ok(fs.existsSync(migrationPath), "Migration file for legacy null-user rows must exist");
+  const migrationSql = fs.readFileSync(migrationPath, "utf8");
+  assert.match(migrationSql, /orphaned_courses_archive/i);
+  assert.match(migrationSql, /alter\s+column\s+user_id\s+set\s+not\s+null/i);
+});
+
+async function withMockedSupabaseEnv<T>(
+  handler: (url: string, init?: RequestInit) => Promise<Response>,
+  fn: () => Promise<T>,
+): Promise<T> {
+  const prevApiKey = process.env.AI_API_KEY;
+  const prevSupabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const prevAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+  const prevServiceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  const origFetch = globalThis.fetch;
+
+  delete process.env.AI_API_KEY;
+  process.env.NEXT_PUBLIC_SUPABASE_URL = "http://127.0.0.1:54321";
+  process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = "test-anon-key";
+  process.env.SUPABASE_SERVICE_ROLE_KEY = "test-service-role-secret";
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    return handler(url, init);
+  }) as typeof fetch;
+
+  try {
+    return await fn();
+  } finally {
+    globalThis.fetch = origFetch;
+    if (prevApiKey === undefined) delete process.env.AI_API_KEY;
+    else process.env.AI_API_KEY = prevApiKey;
+    if (prevSupabaseUrl === undefined) delete process.env.NEXT_PUBLIC_SUPABASE_URL;
+    else process.env.NEXT_PUBLIC_SUPABASE_URL = prevSupabaseUrl;
+    if (prevAnonKey === undefined) delete process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+    else process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = prevAnonKey;
+    if (prevServiceKey === undefined) delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+    else process.env.SUPABASE_SERVICE_ROLE_KEY = prevServiceKey;
+  }
+}
+
+test("POST /api/generate returns 401 and emits no Supabase insert when unauthenticated", async () => {
+  const outboundCalls: string[] = [];
+
+  await withMockedSupabaseEnv(
+    async (url) => {
+      outboundCalls.push(url);
+      return new Response("{}", { status: 200 });
+    },
+    async () => {
+      const res = await POST(
+        new Request("http://localhost/api/generate", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            topic: "MARKER_TOPIC_RLS_CHECK",
+            audience: "MARKER_AUDIENCE",
+            depth: 1,
+            format: "course",
+          }),
+        }),
+      );
+
+      assert.equal(res.status, 401);
+      assert.equal(outboundCalls.length, 0, "Unauthenticated request must not call Supabase");
+    },
+  );
+});
+
+test("POST /api/generate returns 401 and emits no insert when session token is invalid", async () => {
+  const courseInserts: string[] = [];
+
+  await withMockedSupabaseEnv(
+    async (url) => {
+      if (url.includes("/auth/v1/user")) {
+        return new Response(JSON.stringify({ message: "Invalid JWT" }), {
+          status: 401,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url.includes("/rest/v1/courses")) {
+        courseInserts.push(url);
+      }
+      return new Response("{}", { status: 200 });
+    },
+    async () => {
+      const res = await POST(
+        new Request("http://localhost/api/generate", {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            authorization: "Bearer invalid-token",
+          },
+          body: JSON.stringify({
+            topic: "Renal Physiology",
+            audience: "medical student",
+            depth: 1,
+            format: "course",
+          }),
+        }),
+      );
+
+      assert.equal(res.status, 401);
+      assert.equal(courseInserts.length, 0, "Invalid token must not insert into public.courses");
+    },
+  );
+});
+
+test("POST /api/generate verifies session, ignores client user_id, and inserts with user-scoped client", async () => {
+  const verifiedUserId = "11111111-2222-3333-4444-555555555555";
+  const spoofedUserId = "99999999-9999-9999-9999-999999999999";
+  const capturedInserts: Array<{ headers: Headers; body: any }> = [];
+
+  await withMockedSupabaseEnv(
+    async (url, init) => {
+      const headers = new Headers(init?.headers);
+      if (url.includes("/auth/v1/user")) {
+        assert.equal(headers.get("authorization"), "Bearer valid-user-jwt");
+        assert.equal(headers.get("apikey"), "test-anon-key");
+        return new Response(
+          JSON.stringify({
+            id: verifiedUserId,
+            aud: "authenticated",
+            role: "authenticated",
+            email: "learner@example.com",
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+
+      if (url.includes("/rest/v1/courses")) {
+        const body = init?.body && typeof init.body === "string" ? JSON.parse(init.body) : null;
+        capturedInserts.push({ headers, body });
+        return new Response(JSON.stringify(body), {
+          status: 201,
+          headers: { "content-type": "application/json" },
+        });
+      }
+
+      return new Response("{}", { status: 404 });
+    },
+    async () => {
+      const res = await POST(
+        new Request("http://localhost/api/generate", {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            authorization: "Bearer valid-user-jwt",
+          },
+          body: JSON.stringify({
+            topic: "Cardiovascular Physiology",
+            audience: "medical student",
+            depth: 1,
+            format: "course",
+            user_id: spoofedUserId,
+          }),
+        }),
+      );
+
+      assert.equal(res.status, 200);
+      assert.equal(capturedInserts.length, 1, "Expected exactly one insert into public.courses");
+
+      const insert = capturedInserts[0];
+      assert.equal(
+        insert.headers.get("authorization"),
+        "Bearer valid-user-jwt",
+        "Insert must use caller's user-scoped Bearer token",
+      );
+      assert.equal(
+        insert.headers.get("apikey"),
+        "test-anon-key",
+        "Insert must use anon key, not service role key",
+      );
+      assert.notEqual(
+        insert.headers.get("authorization"),
+        "Bearer test-service-role-secret",
+        "Insert must never use SUPABASE_SERVICE_ROLE_KEY",
+      );
+
+      const insertedRow = Array.isArray(insert.body) ? insert.body[0] : insert.body;
+      assert.equal(
+        insertedRow.user_id,
+        verifiedUserId,
+        "Inserted row user_id must match verified auth.uid()",
+      );
+      assert.notEqual(
+        insertedRow.user_id,
+        spoofedUserId,
+        "Client-supplied user_id must be ignored",
+      );
+    },
+  );
+});

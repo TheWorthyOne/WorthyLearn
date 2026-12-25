@@ -2,7 +2,12 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { callAiJson } from "@/lib/ai";
 import { fallbackCourse, makeId } from "@/lib/course";
-import { getSupabaseServiceClient } from "@/lib/supabase";
+import {
+  extractAccessToken,
+  getSupabaseUserClient,
+  isSupabaseConfigured,
+} from "@/lib/supabase";
+import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Course, CourseNode } from "@/lib/types";
 
 const requestSchema = z.object({
@@ -104,6 +109,37 @@ function attachIds(course: Omit<Course, "id" | "createdAt">): Course {
 }
 
 export async function POST(req: Request) {
+  let supabase: SupabaseClient | null = null;
+  let verifiedUserId: string | null = null;
+
+  if (isSupabaseConfigured()) {
+    const accessToken = extractAccessToken(req);
+    if (!accessToken) {
+      return NextResponse.json(
+        { error: "Authentication required. Please sign in to generate and save courses." },
+        { status: 401 },
+      );
+    }
+
+    supabase = getSupabaseUserClient(accessToken);
+    if (!supabase) {
+      return NextResponse.json(
+        { error: "Supabase authentication is not properly configured." },
+        { status: 503 },
+      );
+    }
+
+    const { data: authData, error: authError } = await supabase.auth.getUser(accessToken);
+    if (authError || !authData.user?.id) {
+      return NextResponse.json(
+        { error: "Invalid or expired session. Please sign in again." },
+        { status: 401 },
+      );
+    }
+
+    verifiedUserId = authData.user.id;
+  }
+
   const parsed = requestSchema.safeParse(await req.json().catch(() => ({})));
   if (!parsed.success) {
     return NextResponse.json({ error: parsed.error.flatten() }, { status: 400 });
@@ -149,10 +185,10 @@ export async function POST(req: Request) {
     }
   }
 
-  const supabase = getSupabaseServiceClient();
-  if (supabase) {
-    await supabase.from("courses").insert({
+  if (supabase && verifiedUserId) {
+    const { error: insertError } = await supabase.from("courses").insert({
       id: course.id,
+      user_id: verifiedUserId,
       topic: course.topic,
       audience: course.audience,
       depth: course.depth,
@@ -160,6 +196,13 @@ export async function POST(req: Request) {
       overview: course.overview,
       content: course,
     });
+
+    if (insertError) {
+      return NextResponse.json(
+        { error: "Failed to save course for the authenticated user." },
+        { status: 500 },
+      );
+    }
   }
 
   return NextResponse.json({ course });
