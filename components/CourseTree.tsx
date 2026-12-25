@@ -5,13 +5,13 @@ import { CourseNode } from "@/lib/types";
 
 type Props = {
   nodes: CourseNode[];
-  onExpand: (path: string[]) => void;
+  selectedLessonId?: string;
+  onExpand: (moduleId: string) => void;
   onLessonSelect: (module: CourseNode, lesson: CourseNode, lessonNumber: string) => void;
   loading?: boolean;
-  parentPath?: string[];
 };
 
-export function CourseTree({ nodes, onExpand, onLessonSelect, loading = false, parentPath = [] }: Props) {
+export function CourseTree({ nodes, selectedLessonId, loading = false, onExpand, onLessonSelect }: Props) {
   return (
     <div className="syllabus-list">
       {nodes.map((node, index) => (
@@ -19,7 +19,7 @@ export function CourseTree({ nodes, onExpand, onLessonSelect, loading = false, p
           key={node.id}
           module={node}
           moduleIndex={index + 1}
-          path={[...parentPath, node.title]}
+          selectedLessonId={selectedLessonId}
           loading={loading}
           onExpand={onExpand}
           onLessonSelect={onLessonSelect}
@@ -29,15 +29,15 @@ export function CourseTree({ nodes, onExpand, onLessonSelect, loading = false, p
   );
 }
 
-function ModuleBlock({ module, moduleIndex, path, loading, onExpand, onLessonSelect }: {
+function ModuleBlock({ module, moduleIndex, selectedLessonId, loading, onExpand, onLessonSelect }: {
   module: CourseNode;
   moduleIndex: number;
-  path: string[];
+  selectedLessonId?: string;
   loading: boolean;
-  onExpand: (path: string[]) => void;
+  onExpand: (moduleId: string) => void;
   onLessonSelect: (module: CourseNode, lesson: CourseNode, lessonNumber: string) => void;
 }) {
-  const [open, setOpen] = useState(true);
+  const [open, setOpen] = useState(moduleIndex === 1);
   const panelId = useId();
   const cleanTitle = module.title.replace(/^Module\s+\d+\s*:\s*/i, "");
 
@@ -59,23 +59,24 @@ function ModuleBlock({ module, moduleIndex, path, loading, onExpand, onLessonSel
         <ol className="lesson-list">
           {module.children.map((lesson, lessonIndex) => {
             const lessonNumber = `${moduleIndex}.${lessonIndex + 1}`;
+            const current = lesson.id === selectedLessonId;
             return (
               <li className="lesson-row" key={lesson.id}>
                 <button
                   type="button"
-                  className="lesson-main"
+                  className={current ? "lesson-main current" : "lesson-main"}
+                  aria-current={current ? "true" : undefined}
                   onClick={() => onLessonSelect(module, lesson, lessonNumber)}
                 >
                   <span className="lesson-index">{lessonIndex + 1}</span>
                   <span className="lesson-title">{lesson.title}</span>
-                  <span className="start-cue" aria-hidden="true">Start →</span>
                 </button>
               </li>
             );
           })}
         </ol>
-        <button type="button" className="expand-module" disabled={loading} onClick={() => onExpand(path)}>
-          Add more lessons to this module
+        <button type="button" className="expand-module" disabled={loading} onClick={() => onExpand(module.id)}>
+          Add more lessons
         </button>
       </div>
     </section>

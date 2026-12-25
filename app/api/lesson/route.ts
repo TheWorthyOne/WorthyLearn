@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { callAiJson } from "@/lib/ai";
+import { callAiJson, getAiApiKey } from "@/lib/ai";
 import type { LessonContent } from "@/lib/types";
 
 const requestSchema = z.object({
@@ -61,12 +61,12 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "Request aborted" }, { status: 499 });
   }
   if (!parsed.success) {
-    return NextResponse.json({ error: parsed.error.flatten() }, { status: 400 });
+    return NextResponse.json({ error: "Invalid lesson request" }, { status: 400 });
   }
 
   const { courseTitle, audience, moduleTitle, lessonTitle, lessonNumber } = parsed.data;
 
-  if (!process.env.AI_API_KEY) {
+  if (!getAiApiKey()) {
     return NextResponse.json({ lesson: fallbackLesson(courseTitle, moduleTitle, lessonTitle, audience) });
   }
 
@@ -84,7 +84,7 @@ export async function POST(req: Request) {
   if (!generated) {
     return NextResponse.json({
       lesson: fallbackLesson(courseTitle, moduleTitle, lessonTitle, audience),
-      warning: `All configured AI models failed, so fallback lesson content was generated. Attempts: ${attempts.join(" | ")}`,
+      warning: "All configured AI models failed, so fallback lesson content was generated.",
     });
   }
 
