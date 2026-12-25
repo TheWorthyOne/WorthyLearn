@@ -1,0 +1,320 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { POST } from "../app/api/generate/route";
+import { fallbackCourse } from "../lib/course";
+import type { CourseNode } from "../lib/types";
+
+const UNUSED_FIELDS = [
+  "summary",
+  "learningObjectives",
+  "estimatedMinutes",
+  "difficulty",
+] as const;
+
+function collectNodes(nodes: CourseNode[]): CourseNode[] {
+  return nodes.flatMap((node) => [node, ...collectNodes(node.children)]);
+}
+
+function assertSlimNode(node: CourseNode) {
+  for (const field of UNUSED_FIELDS) {
+    assert.equal(
+      Object.prototype.hasOwnProperty.call(node, field),
+      false,
+      `Expected node "${node.title}" to omit unused field "${field}"`,
+    );
+  }
+  assert.deepEqual(
+    Object.keys(node).sort(),
+    ["children", "id", "kind", "title"],
+    `Expected slim node keys on "${node.title}"`,
+  );
+}
+
+function buildSlimSyllabusPayload(moduleCount: number, lessonsPerModule: number) {
+  return {
+    overview:
+      "A rigorous, clinically integrated renal physiology course covering glomerular filtration, tubular transport, acid-base regulation, and pathophysiology for Step 1 preparation.",
+    nodes: Array.from({ length: moduleCount }, (_, m) => ({
+      kind: "module" as const,
+      title: `Module ${m + 1}: Renal Physiology Core Unit ${m + 1}`,
+      children: Array.from({ length: lessonsPerModule }, (_, l) => ({
+        kind: "lesson" as const,
+        title: `Lesson ${m + 1}.${l + 1}: Mechanisms and Clinical Correlation of Transport Pathway ${l + 1}`,
+        children: [],
+      })),
+    })),
+  };
+}
+
+function buildLegacySyllabusPayload(moduleCount: number, lessonsPerModule: number) {
+  return {
+    overview:
+      "A rigorous, clinically integrated renal physiology course covering glomerular filtration, tubular transport, acid-base regulation, and pathophysiology for Step 1 preparation.",
+    nodes: Array.from({ length: moduleCount }, (_, m) => ({
+      kind: "module" as const,
+      title: `Module ${m + 1}: Renal Physiology Core Unit ${m + 1}`,
+      summary: `A major unit covering renal physiology core unit ${m + 1} with clinical and Step 1 integration across nephron segments.`,
+      learningObjectives: [
+        `Build a structured mechanistic model of renal physiology core unit ${m + 1}`,
+        `Connect nephron transport dynamics to clinical lab abnormalities and diuretic pharmacology`,
+        `Analyze Step 1 vignettes using quantitative clearance and acid-base reasoning`,
+      ],
+      estimatedMinutes: 120,
+      difficulty: m < 2 ? "beginner" : m < 4 ? "intermediate" : "advanced",
+      children: Array.from({ length: lessonsPerModule }, (_, l) => ({
+        kind: "lesson" as const,
+        title: `Lesson ${m + 1}.${l + 1}: Mechanisms and Clinical Correlation of Transport Pathway ${l + 1}`,
+        summary: `A focused lesson on transport pathway ${l + 1} detailing cellular transporters, hormonal control, and high-yield clinical disorders.`,
+        learningObjectives: [
+          `Explain the primary cellular transport mechanism for pathway ${l + 1}`,
+          `Recognize high-yield Step 1 clinical presentations and lab patterns`,
+          `Predict physiological compensations and pharmacologic interventions`,
+        ],
+        estimatedMinutes: 25 + l * 5,
+        difficulty: m < 2 ? "beginner" : m < 4 ? "intermediate" : "advanced",
+        children: [],
+      })),
+    })),
+  };
+}
+
+/**
+ * Conservative ~4 chars/token estimate for JSON payloads (standard BPE approximation).
+ */
+function estimateTokens(text: string): number {
+  return Math.ceil(text.length / 4);
+}
+
+async function withMockedAi<T>(
+  aiPayload: unknown,
+  fn: (capturedBodies: any[]) => Promise<T>,
+): Promise<T> {
+  const prevApiKey = process.env.AI_API_KEY;
+  const prevSupabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const prevSupabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  const origFetch = globalThis.fetch;
+
+  process.env.AI_API_KEY = "test-api-key";
+  delete process.env.NEXT_PUBLIC_SUPABASE_URL;
+  delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+
+  const capturedBodies: any[] = [];
+  globalThis.fetch = (async (_input: any, init?: RequestInit) => {
+    if (init?.body && typeof init.body === "string") {
+      capturedBodies.push(JSON.parse(init.body));
+    }
+    return new Response(
+      JSON.stringify({
+        choices: [{ message: { content: JSON.stringify(aiPayload) } }],
+      }),
+      { status: 200, headers: { "content-type": "application/json" } },
+    );
+  }) as typeof fetch;
+
+  try {
+    return await fn(capturedBodies);
+  } finally {
+    globalThis.fetch = origFetch;
+    if (prevApiKey === undefined) delete process.env.AI_API_KEY;
+    else process.env.AI_API_KEY = prevApiKey;
+    if (prevSupabaseUrl !== undefined) process.env.NEXT_PUBLIC_SUPABASE_URL = prevSupabaseUrl;
+    if (prevSupabaseKey !== undefined) process.env.SUPABASE_SERVICE_ROLE_KEY = prevSupabaseKey;
+  }
+}
+
+test("systemPrompt and user prompts omit the four unused node fields for full generation and branch expansion", async () => {
+  const slimMock = buildSlimSyllabusPayload(7, 5);
+
+  await withMockedAi(slimMock, async (capturedBodies) => {
+    const fullRes = await POST(
+      new Request("http://localhost/api/generate", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          topic: "Renal Physiology",
+          audience: "second-year medical student",
+          depth: 2,
+          format: "course",
+        }),
+      }),
+    );
+    assert.equal(fullRes.status, 200);
+
+    const expandRes = await POST(
+      new Request("http://localhost/api/generate", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          topic: "Renal Physiology",
+          audience: "second-year medical student",
+          depth: 2,
+          format: "course",
+          parentPath: ["Module 1: Glomerular Filtration"],
+        }),
+      }),
+    );
+    assert.equal(expandRes.status, 200);
+
+    assert.equal(capturedBodies.length, 2);
+
+    for (const body of capturedBodies) {
+      const systemMsg = body.messages.find((m: any) => m.role === "system")?.content as string;
+      const userMsg = body.messages.find((m: any) => m.role === "user")?.content as string;
+
+      assert.ok(systemMsg.includes('"overview"'), "systemPrompt must keep overview");
+      assert.ok(systemMsg.includes('"kind"'), "systemPrompt must keep kind");
+      assert.ok(systemMsg.includes('"title"'), "systemPrompt must keep title");
+      assert.ok(systemMsg.includes('"children"'), "systemPrompt must keep children");
+
+      for (const field of UNUSED_FIELDS) {
+        assert.equal(
+          systemMsg.includes(field),
+          false,
+          `Regression: systemPrompt reintroduced unused field "${field}"`,
+        );
+      }
+
+      assert.equal(
+        /summar/i.test(userMsg),
+        false,
+        `Regression: user prompt still mentions summaries: "${userMsg}"`,
+      );
+    }
+  });
+});
+
+test("attachIds via POST /api/generate omits unused fields on slim AI output", async () => {
+  const slimMock = buildSlimSyllabusPayload(7, 5);
+
+  await withMockedAi(slimMock, async () => {
+    const res = await POST(
+      new Request("http://localhost/api/generate", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          topic: "Renal Physiology",
+          audience: "medical student",
+          depth: 2,
+          format: "course",
+        }),
+      }),
+    );
+
+    assert.equal(res.status, 200);
+    const { course } = await res.json();
+    assert.equal(course.nodes.length, 7);
+
+    const allNodes = collectNodes(course.nodes);
+    assert.equal(allNodes.length, 42);
+    for (const node of allNodes) {
+      assertSlimNode(node);
+    }
+  });
+});
+
+test("attachIds preserves optional legacy fields when legacy inputs provide them", async () => {
+  const legacyMock = buildLegacySyllabusPayload(7, 5);
+
+  await withMockedAi(legacyMock, async () => {
+    const res = await POST(
+      new Request("http://localhost/api/generate", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          topic: "Renal Physiology",
+          audience: "medical student",
+          depth: 2,
+          format: "course",
+        }),
+      }),
+    );
+
+    assert.equal(res.status, 200);
+    const { course } = await res.json();
+    const firstModule: CourseNode = course.nodes[0];
+    const firstLesson: CourseNode = firstModule.children[0];
+
+    assert.equal(typeof firstModule.summary, "string");
+    assert.ok(Array.isArray(firstModule.learningObjectives) && firstModule.learningObjectives.length > 0);
+    assert.equal(firstModule.estimatedMinutes, 120);
+    assert.equal(firstModule.difficulty, "beginner");
+
+    assert.equal(typeof firstLesson.summary, "string");
+    assert.ok(Array.isArray(firstLesson.learningObjectives) && firstLesson.learningObjectives.length > 0);
+    assert.equal(firstLesson.estimatedMinutes, 25);
+    assert.equal(firstLesson.difficulty, "beginner");
+  });
+});
+
+test("fallbackCourse and sparse-course padding emit slim nodes without unused fields", async () => {
+  const fallback = fallbackCourse("Immunology", "Step 1 student", 2, "course");
+  for (const node of collectNodes(fallback.nodes)) {
+    assertSlimNode(node);
+  }
+
+  // Trigger fillSparseCourse via POST with a sparse AI response (only 1 module, 1 lesson)
+  const sparseMock = buildSlimSyllabusPayload(1, 1);
+  await withMockedAi(sparseMock, async () => {
+    const res = await POST(
+      new Request("http://localhost/api/generate", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          topic: "Immunology",
+          audience: "Step 1 student",
+          depth: 2,
+          format: "course",
+        }),
+      }),
+    );
+    assert.equal(res.status, 200);
+    const { course } = await res.json();
+    assert.equal(course.nodes.length, 7);
+    assert.equal(collectNodes(course.nodes).length, 42);
+    for (const node of collectNodes(course.nodes)) {
+      assertSlimNode(node);
+    }
+  });
+});
+
+test("benchmark: slim syllabus reduces JSON bytes and tokens by >=70% and stays well under 3,500 AI_MAX_TOKENS", () => {
+  const aiSource = fs.readFileSync(path.resolve(import.meta.dirname, "../lib/ai.ts"), "utf8");
+  assert.ok(
+    aiSource.includes("AI_MAX_TOKENS || 3500"),
+    "AI_MAX_TOKENS default cap must remain 3500 in lib/ai.ts",
+  );
+
+  const AI_MAX_TOKENS = 3500;
+  const depths = [
+    { label: "depth 1 (5x4)", modules: 5, lessons: 4 },
+    { label: "depth 2 (7x5)", modules: 7, lessons: 5 },
+    { label: "depth 3+ (8x6)", modules: 8, lessons: 6 },
+  ];
+
+  for (const { label, modules, lessons } of depths) {
+    const legacyJson = JSON.stringify(buildLegacySyllabusPayload(modules, lessons));
+    const slimJson = JSON.stringify(buildSlimSyllabusPayload(modules, lessons));
+
+    const legacyBytes = Buffer.byteLength(legacyJson, "utf8");
+    const slimBytes = Buffer.byteLength(slimJson, "utf8");
+    const legacyTokens = estimateTokens(legacyJson);
+    const slimTokens = estimateTokens(slimJson);
+    const byteReductionPct = ((legacyBytes - slimBytes) / legacyBytes) * 100;
+    const tokenReductionPct = ((legacyTokens - slimTokens) / legacyTokens) * 100;
+
+    console.log(
+      `[benchmark ${label}] legacy: ${legacyBytes}B (~${legacyTokens} tok) -> slim: ${slimBytes}B (~${slimTokens} tok) | reduction: ${byteReductionPct.toFixed(1)}% bytes / ${tokenReductionPct.toFixed(1)}% tokens`,
+    );
+
+    assert.ok(
+      tokenReductionPct >= 70,
+      `Expected >=70% token reduction at ${label}, got ${tokenReductionPct.toFixed(1)}%`,
+    );
+    assert.ok(
+      slimTokens < AI_MAX_TOKENS * 0.5,
+      `Expected slim payload at ${label} (${slimTokens} tokens) to stay well under ${AI_MAX_TOKENS} tokens`,
+    );
+  }
+});

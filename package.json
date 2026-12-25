@@ -6,7 +6,8 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "next lint"
+    "lint": "next lint",
+    "test": "node --test --import ./tests/register-paths.mjs tests/generate.test.ts"
   },
   "dependencies": {
     "@supabase/supabase-js": "latest",

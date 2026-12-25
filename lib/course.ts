@@ -1,4 +1,4 @@
-import { Course, CourseNode } from "./types";
+import type { Course, CourseNode } from "./types";
 
 const fallbackModules = [
   "Foundational Concepts and Vocabulary",
@@ -34,26 +34,10 @@ export function fallbackCourse(topic: string, audience: string, depth: number, f
       id: makeId("module"),
       kind: "module",
       title: `Module ${moduleIndex + 1}: ${title}`,
-      summary: `A major unit covering ${title.toLowerCase()} in the context of ${topic}.`,
-      learningObjectives: [
-        `Build a structured mental model of ${title.toLowerCase()}`,
-        `Connect the module to the rest of ${topic}`,
-        `Apply the material through guided practice`,
-      ],
-      estimatedMinutes: 120,
-      difficulty: moduleIndex < 2 ? "beginner" : moduleIndex < 4 ? "intermediate" : "advanced",
-      children: fallbackLessons.map((lesson, lessonIndex) => ({
+      children: fallbackLessons.map((lesson) => ({
         id: makeId("lesson"),
         kind: "lesson",
         title: lesson,
-        summary: `A focused lesson on ${lesson.toLowerCase()} for ${topic}.`,
-        learningObjectives: [
-          `Explain the key ideas clearly`,
-          `Recognize high-yield patterns and examples`,
-          `Use the concept in a realistic scenario`,
-        ],
-        estimatedMinutes: 25 + lessonIndex * 5,
-        difficulty: moduleIndex < 2 ? "beginner" : moduleIndex < 4 ? "intermediate" : "advanced",
         children: [],
       })),
     })),
