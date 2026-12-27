@@ -64,13 +64,18 @@ export async function callAiJson(
   prompt: string,
   systemPrompt: string,
   validate?: (generated: any) => string | null,
+  options?: { maxTokens?: number },
 ) {
   const apiKey = getAiApiKey();
   if (!apiKey) return { generated: null, attempts: ["No AI key configured"] };
 
   const baseUrl = getAiBaseUrl();
   const models = getModelLineup();
-  const maxTokens = Number(process.env.AI_MAX_TOKENS || 8192);
+  const defaultMaxTokens = Number(process.env.AI_MAX_TOKENS || 8192);
+  const maxTokens =
+    typeof options?.maxTokens === "number" && Number.isFinite(options.maxTokens) && options.maxTokens > 0
+      ? Math.min(defaultMaxTokens, options.maxTokens)
+      : defaultMaxTokens;
   const attempts: string[] = [];
   const gemini = baseUrl.includes("generativelanguage.googleapis.com");
 
