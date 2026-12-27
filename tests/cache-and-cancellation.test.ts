@@ -427,8 +427,8 @@ test("benchmark & regression guard: client caching, cancellation, and expand-mod
   );
   assert.ok(pageSource.includes("loading={loading}"), "app/page.tsx must pass loading into CourseTree");
   assert.ok(
-    /className="expand-module"[^>]*disabled=\{loading\}/.test(treeSource),
-    "components/CourseTree.tsx must disable .expand-module while loading is true",
+    /className="expand-module"[\s\S]*?disabled=\{loading \|\| Boolean\(expandingModuleId\)\}/.test(treeSource),
+    "components/CourseTree.tsx must disable .expand-module while loading or expanding",
   );
 
   // Repeatable server-side abort benchmark: 3 fallback models configured, 5 rapid lesson switches

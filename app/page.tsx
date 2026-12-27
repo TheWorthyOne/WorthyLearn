@@ -53,6 +53,8 @@ export default function Home() {
   const [view, setView] = useState<View>("course");
   const [selectedLesson, setSelectedLesson] = useState<SelectedLesson | null>(null);
   const [loading, setLoading] = useState(false);
+  const [expandingModuleId, setExpandingModuleId] = useState<string | null>(null);
+  const [statusAnnouncement, setStatusAnnouncement] = useState("");
   const [lessonLoading, setLessonLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [ready, setReady] = useState(false);
@@ -143,6 +145,7 @@ export default function Home() {
     const controller = new AbortController();
     generateAbortRef.current = controller;
     setLoading(true);
+    setStatusAnnouncement("");
     setError(null);
     setSelectedLesson(null);
     try {
@@ -175,15 +178,18 @@ export default function Home() {
   }
 
   async function expandModule(moduleId: string) {
-    if (!course) return;
-    if (generateAbortRef.current) return;
-    const target = course.nodes.find((node) => node.id === moduleId);
-    if (!target) return;
+    if (!course || expandingModuleId || generateAbortRef.current) return;
+    const targetIndex = course.nodes.findIndex((node) => node.id === moduleId);
+    if (targetIndex === -1) return;
+    const target = course.nodes[targetIndex];
+    const moduleNumber = targetIndex + 1;
+    const cleanTitle = target.title.replace(/^Module\s+\d+\s*:\s*/i, "");
 
     const controller = new AbortController();
     generateAbortRef.current = controller;
-    setLoading(true);
+    setExpandingModuleId(moduleId);
     setError(null);
+    setStatusAnnouncement(`Adding lessons to Module ${moduleNumber}: ${cleanTitle}…`);
     try {
       const res = await fetch("/api/generate", {
         method: "POST",
@@ -202,16 +208,24 @@ export default function Home() {
       if (!res.ok) throw new Error(readError(data, "Could not add lessons"));
       const lessons = Array.isArray(data.course?.nodes) ? data.course.nodes as CourseNode[] : [];
       setCourse((prev) => (prev ? appendLessons(prev, moduleId, lessons) : prev));
+      if (lessons.length === 0) {
+        setStatusAnnouncement(`No new lessons added to Module ${moduleNumber}: ${cleanTitle}`);
+      } else if (lessons.length === 1) {
+        setStatusAnnouncement(`Added 1 lesson to Module ${moduleNumber}: ${cleanTitle}`);
+      } else {
+        setStatusAnnouncement(`Added ${lessons.length} lessons to Module ${moduleNumber}: ${cleanTitle}`);
+      }
       if (typeof data.warning === "string") setError(data.warning);
     } catch (err) {
       if (controller.signal.aborted || (err instanceof Error && err.name === "AbortError")) return;
       if (generateAbortRef.current === controller) {
+        setStatusAnnouncement("");
         setError(err instanceof Error ? err.message : "Something went wrong");
       }
     } finally {
       if (generateAbortRef.current === controller) {
         generateAbortRef.current = null;
-        setLoading(false);
+        setExpandingModuleId(null);
       }
     }
   }
@@ -275,7 +289,7 @@ export default function Home() {
     ? "Generating course…"
     : lessonLoading
       ? "Generating full lesson…"
-      : "";
+      : statusAnnouncement;
 
   const lessonTrail = course
     ? course.nodes.flatMap((module, moduleIndex) =>
@@ -406,21 +420,32 @@ export default function Home() {
               </div>
             </div>
             <div
-              id={view === "course" ? "panel-outline" : "panel-map"}
+              id="panel-outline"
               role="tabpanel"
-              aria-labelledby={view === "course" ? "tab-outline" : "tab-map"}
+              aria-labelledby="tab-outline"
+              hidden={view !== "course"}
             >
-              {view === "course" ? (
-                <CourseTree
-                  nodes={course.nodes}
-                  selectedLessonId={selectedLesson?.lesson.id}
-                  loading={loading}
-                  onExpand={expandModule}
-                  onLessonSelect={openLesson}
-                />
-              ) : (
-                <MindMap topic={course.topic} nodes={course.nodes} onLessonSelect={openLesson} />
-              )}
+              <CourseTree
+                nodes={course.nodes}
+                selectedLessonId={selectedLesson?.lesson.id}
+                loading={loading}
+                expandingModuleId={expandingModuleId}
+                onExpand={expandModule}
+                onLessonSelect={openLesson}
+              />
+            </div>
+            <div
+              id="panel-map"
+              role="tabpanel"
+              aria-labelledby="tab-map"
+              hidden={view !== "mindmap"}
+            >
+              <MindMap
+                topic={course.topic}
+                nodes={course.nodes}
+                selectedLessonId={selectedLesson?.lesson.id}
+                onLessonSelect={openLesson}
+              />
             </div>
           </section>
 
