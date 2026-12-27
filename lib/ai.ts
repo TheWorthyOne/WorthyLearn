@@ -60,12 +60,26 @@ export function extractJson(text: string) {
   }
 }
 
+export type CallAiJsonOptions = {
+  maxTokens?: number;
+  signal?: AbortSignal;
+};
+
 export async function callAiJson(
   prompt: string,
   systemPrompt: string,
   validate?: (generated: any) => string | null,
-  signal?: AbortSignal,
+  signalOrOptions?: AbortSignal | CallAiJsonOptions,
 ) {
+  const signal =
+    signalOrOptions && "aborted" in signalOrOptions
+      ? signalOrOptions
+      : signalOrOptions?.signal;
+  const options =
+    signalOrOptions && !("aborted" in signalOrOptions)
+      ? signalOrOptions
+      : undefined;
+
   if (signal?.aborted) {
     return { generated: null, attempts: [] as string[], aborted: true };
   }
@@ -75,7 +89,11 @@ export async function callAiJson(
 
   const baseUrl = getAiBaseUrl();
   const models = getModelLineup();
-  const maxTokens = Number(process.env.AI_MAX_TOKENS || 8192);
+  const defaultMaxTokens = Number(process.env.AI_MAX_TOKENS || 8192);
+  const maxTokens =
+    typeof options?.maxTokens === "number" && Number.isFinite(options.maxTokens) && options.maxTokens > 0
+      ? Math.min(defaultMaxTokens, options.maxTokens)
+      : defaultMaxTokens;
   const attempts: string[] = [];
   const gemini = baseUrl.includes("generativelanguage.googleapis.com");
 

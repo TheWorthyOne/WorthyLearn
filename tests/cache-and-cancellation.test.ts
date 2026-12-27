@@ -334,7 +334,60 @@ test("POST /api/generate forwards req.signal, aborts upstream without fallback s
       },
     );
 
-    // 3. Non-aborted request without AI_API_KEY still returns fallback course
+    // 3. Branch-expansion mid-flight abort preserves maxTokens cap and returns 499 without fallback lessons
+    await withEnv(
+      {
+        AI_API_KEY: "test-key",
+        AI_MODEL: "model-1",
+        AI_FALLBACK_MODELS: "model-2,model-3",
+        NEXT_PUBLIC_SUPABASE_URL: undefined,
+        SUPABASE_SERVICE_ROLE_KEY: undefined,
+      },
+      async () => {
+        fetchCalls = 0;
+        upstreamAborted = false;
+        let capturedMaxTokens: number | undefined;
+        const prevMockFetch = globalThis.fetch;
+        globalThis.fetch = (async (input: any, init?: RequestInit) => {
+          if (init?.body && typeof init.body === "string") {
+            capturedMaxTokens = JSON.parse(init.body).max_tokens;
+          }
+          return await prevMockFetch(input, init);
+        }) as typeof fetch;
+
+        try {
+          const controller = new AbortController();
+          const pending = generatePOST(
+            new Request("http://localhost/api/generate", {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              signal: controller.signal,
+              body: JSON.stringify({
+                topic: "Renal Physiology",
+                audience: "medical student",
+                depth: 2,
+                format: "course",
+                parentPath: ["Module 1: Glomerular Filtration"],
+              }),
+            }),
+          );
+          await new Promise((r) => setTimeout(r, 15));
+          controller.abort();
+
+          const res = await pending;
+          assert.equal(res.status, 499);
+          const data = await res.json();
+          assert.equal(data.course, undefined, "Aborted branch expansion must not return fallback lessons");
+          assert.equal(upstreamAborted, true);
+          assert.equal(fetchCalls, 1, "Must not try subsequent fallback models after branch expansion abort");
+          assert.equal(capturedMaxTokens, 1024, "Branch expansion must keep max_tokens cap of 1024");
+        } finally {
+          globalThis.fetch = prevMockFetch;
+        }
+      },
+    );
+
+    // 4. Non-aborted request without AI_API_KEY still returns fallback course
     await withEnv(
       {
         AI_API_KEY: undefined,
