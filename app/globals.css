@@ -89,6 +89,7 @@ button:disabled { opacity: .55; cursor: not-allowed; }
 .results-header > div:first-child { min-width: 0; }
 .results-header p { color: var(--muted); max-width: 68ch; line-height: 1.6; margin: 0; }
 .results-header .tabs { flex-wrap: nowrap; flex-shrink: 0; }
+[role="tabpanel"][hidden] { display: none; }
 
 .syllabus-list { display: grid; gap: 4px; }
 .module-block { border-top: 1px solid var(--line-subtle); }
@@ -118,6 +119,7 @@ button:disabled { opacity: .55; cursor: not-allowed; }
 .map-lesson.left { grid-column: 1; justify-self: end; }
 .map-lesson.right { grid-column: 3; justify-self: start; }
 .map-lessons button { width: 100%; background: #fff; border: 1px solid var(--line); border-radius: 6px; font-size: .78rem; padding: 7px 8px; min-height: 34px; text-align: center; overflow-wrap: anywhere; }
+.map-lessons button.current { background: #e7f0ee; border-color: var(--accent); color: var(--accent); font-weight: 700; }
 
 .lesson-reader { max-width: 720px; margin: 0 auto 48px; padding: clamp(22px, 4vw, 40px); font-family: var(--font-serif), Georgia, serif; }
 .lesson-meta { color: var(--muted); font-family: var(--font-sans), "Segoe UI", sans-serif; font-size: .84rem; margin-bottom: 8px; }
@@ -139,6 +141,13 @@ button:disabled { opacity: .55; cursor: not-allowed; }
   textarea:focus-visible {
     outline: 2px solid Highlight;
     outline-offset: 2px;
+  }
+
+  .map-lessons button.current {
+    border: 2px solid Highlight;
+    background: Highlight;
+    color: HighlightText;
+    forced-color-adjust: none;
   }
 }
 
