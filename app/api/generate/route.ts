@@ -40,6 +40,21 @@ Rules:
 - Include practical/case/data-analysis lessons where useful.
 - Avoid fluff. Make it look like a serious course syllabus.`;
 
+const branchExpandSystemPrompt = `You generate focused follow-up lessons for a course branch. Return ONLY valid JSON with this exact shape:
+{
+  "nodes": [{
+    "kind": "lesson",
+    "title": "string",
+    "children": []
+  }]
+}
+Rules:
+- Generate 5 to 7 concrete teachable lessons for the requested branch.
+- Every item in "nodes" must be a flat lesson with "kind": "lesson", a specific "title", and "children": [].
+- For medical/life-science audiences, use appropriate professional vocabulary and exam/clinical/research relevance.
+- Include practical/case/data-analysis lessons where useful.
+- Avoid fluff. Make each lesson distinct and directly actionable.`;
+
 function lessonCount(course: Course) {
   return course.nodes.reduce((sum, module) => sum + module.children.length, 0);
 }
@@ -175,8 +190,8 @@ export async function POST(req: Request) {
       return NextResponse.json({ course: { nodes: fallbackExpandLessons(topic, moduleTitle) } });
     }
 
-    const prompt = `Expand this branch of a course on "${topic}" for ${audience}: ${parentPath.join(" > ")}. Generate 5-7 concrete child lessons. Return JSON with overview and nodes. Each node should be a lesson with kind "lesson", a title, and empty children.`;
-    const { generated, fatal } = await callAiJson(prompt, systemPrompt);
+    const prompt = `Expand this branch of a course on "${topic}" for ${audience}: ${parentPath.join(" > ")}. Generate 5-7 concrete child lessons. Return JSON with nodes only. Each node should be a lesson with kind "lesson", a title, and empty children.`;
+    const { generated, fatal } = await callAiJson(prompt, branchExpandSystemPrompt, undefined, { maxTokens: 1024 });
 
     if (fatal) {
       return NextResponse.json({ error: fatal }, { status: 502 });

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { POST } from "../app/api/generate/route";
+import { callAiJson } from "../lib/ai";
 import { fallbackCourse } from "../lib/course";
 import type { CourseNode } from "../lib/types";
 
@@ -76,6 +77,16 @@ function buildLegacySyllabusPayload(moduleCount: number, lessonsPerModule: numbe
         difficulty: m < 2 ? "beginner" : m < 4 ? "intermediate" : "advanced",
         children: [],
       })),
+    })),
+  };
+}
+
+function buildFlatBranchExpandPayload(lessonCount: number) {
+  return {
+    nodes: Array.from({ length: lessonCount }, (_, l) => ({
+      kind: "lesson" as const,
+      title: `Lesson 1.${l + 1}: Mechanisms and Clinical Correlation of Transport Pathway ${l + 1}`,
+      children: [],
     })),
   };
 }
@@ -165,30 +176,98 @@ test("systemPrompt and user prompts omit the four unused node fields for full ge
 
     assert.equal(capturedBodies.length, 2);
 
-    for (const body of capturedBodies) {
-      const systemMsg = body.messages.find((m: any) => m.role === "system")?.content as string;
-      const userMsg = body.messages.find((m: any) => m.role === "user")?.content as string;
+    const [fullBody, expandBody] = capturedBodies;
 
-      assert.ok(systemMsg.includes('"overview"'), "systemPrompt must keep overview");
-      assert.ok(systemMsg.includes('"kind"'), "systemPrompt must keep kind");
-      assert.ok(systemMsg.includes('"title"'), "systemPrompt must keep title");
-      assert.ok(systemMsg.includes('"children"'), "systemPrompt must keep children");
+    const fullSystemMsg = fullBody.messages.find((m: any) => m.role === "system")?.content as string;
+    const fullUserMsg = fullBody.messages.find((m: any) => m.role === "user")?.content as string;
+    assert.ok(fullSystemMsg.includes('"overview"'), "full systemPrompt must keep overview");
+    assert.ok(fullSystemMsg.includes('"kind"'), "full systemPrompt must keep kind");
+    assert.ok(fullSystemMsg.includes('"title"'), "full systemPrompt must keep title");
+    assert.ok(fullSystemMsg.includes('"children"'), "full systemPrompt must keep children");
+    assert.equal(fullBody.max_tokens, 8192, "full generation must keep default max_tokens cap");
 
+    const expandSystemMsg = expandBody.messages.find((m: any) => m.role === "system")?.content as string;
+    const expandUserMsg = expandBody.messages.find((m: any) => m.role === "user")?.content as string;
+    assert.ok(expandSystemMsg.includes('"nodes"'), "branchExpandSystemPrompt must keep nodes");
+    assert.ok(expandSystemMsg.includes('"kind"'), "branchExpandSystemPrompt must keep kind");
+    assert.ok(expandSystemMsg.includes('"lesson"'), "branchExpandSystemPrompt must specify lesson kind");
+    assert.ok(expandSystemMsg.includes('"title"'), "branchExpandSystemPrompt must keep title");
+    assert.ok(expandSystemMsg.includes('"children"'), "branchExpandSystemPrompt must keep children");
+    assert.equal(
+      /overview/i.test(expandSystemMsg),
+      false,
+      "branchExpandSystemPrompt must omit overview",
+    );
+    assert.equal(
+      /module/i.test(expandSystemMsg),
+      false,
+      "branchExpandSystemPrompt must omit module rules",
+    );
+    assert.equal(
+      /Depth\s*[123]/i.test(expandSystemMsg),
+      false,
+      "branchExpandSystemPrompt must omit depth-based module-count rules",
+    );
+    assert.equal(
+      /overview/i.test(expandUserMsg),
+      false,
+      `branch expansion user prompt must omit overview: "${expandUserMsg}"`,
+    );
+    assert.ok(
+      typeof expandBody.max_tokens === "number" && expandBody.max_tokens <= 1024,
+      `branch expansion must cap max_tokens <= 1024, got ${expandBody.max_tokens}`,
+    );
+
+    for (const [label, systemMsg, userMsg] of [
+      ["full generation", fullSystemMsg, fullUserMsg],
+      ["branch expansion", expandSystemMsg, expandUserMsg],
+    ] as const) {
       for (const field of UNUSED_FIELDS) {
         assert.equal(
           systemMsg.includes(field),
           false,
-          `Regression: systemPrompt reintroduced unused field "${field}"`,
+          `Regression (${label}): systemPrompt reintroduced unused field "${field}"`,
         );
       }
 
       assert.equal(
         /summar/i.test(userMsg),
         false,
-        `Regression: user prompt still mentions summaries: "${userMsg}"`,
+        `Regression (${label}): user prompt still mentions summaries: "${userMsg}"`,
       );
     }
   });
+});
+
+test("callAiJson respects optional maxTokens cap and AI_MAX_TOKENS lower bound", async () => {
+  const prevAiMaxTokens = process.env.AI_MAX_TOKENS;
+
+  try {
+    delete process.env.AI_MAX_TOKENS;
+    await withMockedAi({ nodes: [] }, async (capturedBodies) => {
+      await callAiJson("prompt", "system");
+      await callAiJson("prompt", "system", undefined, { maxTokens: 1024 });
+      await callAiJson("prompt", "system", undefined, { maxTokens: 16384 });
+      await callAiJson("prompt", "system", undefined, { maxTokens: 0 });
+      await callAiJson("prompt", "system", undefined, { maxTokens: -100 });
+      await callAiJson("prompt", "system", undefined, { maxTokens: Number.NaN });
+      await callAiJson("prompt", "system", undefined, { maxTokens: Number.POSITIVE_INFINITY });
+
+      assert.deepEqual(
+        capturedBodies.map((b) => b.max_tokens),
+        [8192, 1024, 8192, 8192, 8192, 8192, 8192],
+      );
+    });
+
+    process.env.AI_MAX_TOKENS = "512";
+    await withMockedAi({ nodes: [] }, async (capturedBodies) => {
+      await callAiJson("prompt", "system", undefined, { maxTokens: 1024 });
+      assert.equal(capturedBodies[0].max_tokens, 512);
+    });
+  } finally {
+    if (prevAiMaxTokens === undefined) delete process.env.AI_MAX_TOKENS;
+    else process.env.AI_MAX_TOKENS = prevAiMaxTokens;
+  }
 });
 
 test("attachIds via POST /api/generate omits unused fields on slim AI output", async () => {
@@ -376,6 +455,41 @@ test("benchmark: slim syllabus reduces JSON bytes and tokens by >=70% and stays 
     assert.ok(
       slimTokens < AI_MAX_TOKENS * 0.5,
       `Expected slim payload at ${label} (${slimTokens} tokens) to stay well under ${AI_MAX_TOKENS} tokens`,
+    );
+  }
+});
+
+test("benchmark: flat 7-lesson branch-expansion payload drastically reduces tokens vs full-syllabus payloads and fits within 1024-token cap", () => {
+  const BRANCH_EXPAND_MAX_TOKENS = 1024;
+  const flatJson = JSON.stringify(buildFlatBranchExpandPayload(7));
+  const flatBytes = Buffer.byteLength(flatJson, "utf8");
+  const flatTokens = estimateTokens(flatJson);
+
+  assert.ok(
+    flatTokens < BRANCH_EXPAND_MAX_TOKENS * 0.3,
+    `Expected flat 7-lesson payload (${flatTokens} tokens) to leave ample headroom under ${BRANCH_EXPAND_MAX_TOKENS} tokens`,
+  );
+
+  const fullPayloads = [
+    { label: "depth 1 (5x4)", modules: 5, lessons: 4, minReductionPct: 65 },
+    { label: "depth 2 (7x5)", modules: 7, lessons: 5, minReductionPct: 80 },
+    { label: "depth 3+ (8x6)", modules: 8, lessons: 6, minReductionPct: 85 },
+  ];
+
+  for (const { label, modules, lessons, minReductionPct } of fullPayloads) {
+    const fullJson = JSON.stringify(buildSlimSyllabusPayload(modules, lessons));
+    const fullBytes = Buffer.byteLength(fullJson, "utf8");
+    const fullTokens = estimateTokens(fullJson);
+    const byteReductionPct = ((fullBytes - flatBytes) / fullBytes) * 100;
+    const tokenReductionPct = ((fullTokens - flatTokens) / fullTokens) * 100;
+
+    console.log(
+      `[benchmark branch-expand vs ${label}] full: ${fullBytes}B (~${fullTokens} tok) -> flat 7-lesson: ${flatBytes}B (~${flatTokens} tok) | reduction: ${byteReductionPct.toFixed(1)}% bytes / ${tokenReductionPct.toFixed(1)}% tokens`,
+    );
+
+    assert.ok(
+      tokenReductionPct >= minReductionPct,
+      `Expected >=${minReductionPct}% token reduction vs ${label}, got ${tokenReductionPct.toFixed(1)}%`,
     );
   }
 });
