@@ -21,6 +21,26 @@ type SelectedLesson = {
 const COURSE_KEY = "worthylearn.course";
 const LESSON_KEY = "worthylearn.lessons";
 const OWNER_KEY = "worthylearn.owner";
+const DEFAULT_AUDIENCE = "second-year medical student preparing for Step 1";
+const MAX_PARENT_PATH_LENGTH = 180;
+
+function clearStoredCourse() {
+  try {
+    localStorage.removeItem(COURSE_KEY);
+    localStorage.removeItem(LESSON_KEY);
+    localStorage.removeItem(OWNER_KEY);
+  } catch {
+    // Storage unavailable; nothing persisted to clear.
+  }
+}
+
+function storedCourseOwner(): string | null {
+  try {
+    return localStorage.getItem(OWNER_KEY);
+  } catch {
+    return null;
+  }
+}
 
 function formatApiError(payload: unknown, fallback: string): string {
   if (typeof payload === "string" && payload.trim()) return payload;
@@ -75,7 +95,7 @@ export default function Home() {
   const [authNotice, setAuthNotice] = useState<string | null>(null);
 
   const [topic, setTopic] = useState("");
-  const [audience, setAudience] = useState("second-year medical student preparing for Step 1");
+  const [audience, setAudience] = useState(DEFAULT_AUDIENCE);
   const [depth, setDepth] = useState(2);
   const [format, setFormat] = useState<Format>("course");
   const [course, setCourse] = useState<Course | null>(null);
@@ -113,14 +133,17 @@ export default function Home() {
     setSelectedLesson(null);
     setShowBuilder(true);
     setError(null);
+    setTopic("");
+    setAudience(DEFAULT_AUDIENCE);
+    setDepth(2);
+    setFormat("course");
+    setView("course");
   }
 
   function restoreCourseFor(userId: string | null) {
     if (!userId) return;
-    if (localStorage.getItem(OWNER_KEY) !== userId) {
-      localStorage.removeItem(COURSE_KEY);
-      localStorage.removeItem(LESSON_KEY);
-      localStorage.removeItem(OWNER_KEY);
+    if (storedCourseOwner() !== userId) {
+      clearStoredCourse();
       return;
     }
     const stored = loadCourse();
@@ -182,11 +205,15 @@ export default function Home() {
 
   useEffect(() => {
     if (!ready || !sessionUserId || userIdRef.current !== sessionUserId) return;
-    if (course) {
-      localStorage.setItem(COURSE_KEY, JSON.stringify(course));
-      localStorage.setItem(OWNER_KEY, sessionUserId);
-    } else {
-      localStorage.removeItem(COURSE_KEY);
+    try {
+      if (course) {
+        localStorage.setItem(COURSE_KEY, JSON.stringify(course));
+        localStorage.setItem(OWNER_KEY, sessionUserId);
+      } else {
+        localStorage.removeItem(COURSE_KEY);
+      }
+    } catch {
+      // Storage full or unavailable; the course stays in memory only.
     }
   }, [course, ready, sessionUserId]);
 
@@ -230,6 +257,7 @@ export default function Home() {
   }
 
   async function getAccessToken(): Promise<string | null> {
+    if (!userIdRef.current) return null;
     if (supabase) {
       const { data } = await supabase.auth.getSession();
       if (data.session?.access_token) return data.session.access_token;
@@ -275,19 +303,22 @@ export default function Home() {
 
   async function handleSignOut() {
     clearUserContent();
-    localStorage.removeItem(COURSE_KEY);
-    localStorage.removeItem(LESSON_KEY);
-    localStorage.removeItem(OWNER_KEY);
+    clearStoredCourse();
+    applySession(null);
     if (supabase) {
       await supabase.auth.signOut();
     }
-    applySession(null);
   }
 
   async function generate(e?: FormEvent) {
     e?.preventDefault();
-    if (!topic.trim()) return;
-    if (generateAbortRef.current) return;
+    if (!topic.trim() || loading) return;
+    if (generateAbortRef.current) {
+      generateAbortRef.current.abort();
+      generateAbortRef.current = null;
+      setExpandingModuleId(null);
+      setStatusAnnouncement("");
+    }
 
     lessonAbortRef.current?.abort();
     lessonAbortRef.current = null;
@@ -327,7 +358,9 @@ export default function Home() {
       }
       if (!res.ok) throw new Error(formatApiError(data.error, "Generation failed"));
       lessonCacheRef.current.clear();
-      localStorage.removeItem(LESSON_KEY);
+      try {
+        localStorage.removeItem(LESSON_KEY);
+      } catch {}
       setCourse(data.course);
       setView(format === "mindmap" ? "mindmap" : "course");
       setShowBuilder(false);
@@ -379,7 +412,7 @@ export default function Home() {
           audience: course.audience,
           depth: course.depth,
           format: course.format,
-          parentPath: [target.title],
+          parentPath: [target.title.slice(0, MAX_PARENT_PATH_LENGTH)],
         }),
       });
       const data = await res.json().catch(() => ({}));
@@ -466,9 +499,11 @@ export default function Home() {
       }
       if (!res.ok) throw new Error(formatApiError(data.error, "Lesson generation failed"));
       lessonCacheRef.current.set(cacheKey, data.lesson);
-      const lessons = loadLessons();
-      lessons[cacheKey] = data.lesson;
-      localStorage.setItem(LESSON_KEY, JSON.stringify(lessons));
+      try {
+        const lessons = loadLessons();
+        lessons[cacheKey] = data.lesson;
+        localStorage.setItem(LESSON_KEY, JSON.stringify(lessons));
+      } catch {}
       setSelectedLesson({ module, lesson, lessonNumber, content: data.lesson });
       if (typeof data.warning === "string") setError(data.warning);
     } catch (err) {
