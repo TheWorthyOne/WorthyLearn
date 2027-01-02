@@ -267,6 +267,7 @@ export default function Home() {
 
   async function handleAuthSubmit(e: FormEvent) {
     e.preventDefault();
+    if (authLoading) return;
     if (!supabase) {
       setAuthError("Supabase authentication is not configured.");
       return;
@@ -305,8 +306,12 @@ export default function Home() {
     clearUserContent();
     clearStoredCourse();
     applySession(null);
-    if (supabase) {
+    if (!supabase) return;
+    setAuthLoading(true);
+    try {
       await supabase.auth.signOut();
+    } finally {
+      setAuthLoading(false);
     }
   }
 
