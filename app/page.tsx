@@ -91,6 +91,16 @@ export default function Home() {
   const lessonReaderRef = useRef<HTMLElement>(null);
   const outlineTabRef = useRef<HTMLButtonElement>(null);
   const mapTabRef = useRef<HTMLButtonElement>(null);
+  const lessonCacheRef = useRef<Map<string, LessonContent>>(new Map());
+  const lessonAbortRef = useRef<AbortController | null>(null);
+  const generateAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    return () => {
+      lessonAbortRef.current?.abort();
+      generateAbortRef.current?.abort();
+    };
+  }, []);
 
   useEffect(() => {
     if (!supabase) {
@@ -236,11 +246,21 @@ export default function Home() {
   async function generate(e?: FormEvent) {
     e?.preventDefault();
     if (!topic.trim()) return;
+    if (generateAbortRef.current) return;
+
+    lessonAbortRef.current?.abort();
+    lessonAbortRef.current = null;
+    setLessonLoading(false);
+
     const accessToken = await getAccessToken();
     if (!accessToken) {
       setError("Please sign in to generate a course.");
       return;
     }
+    if (generateAbortRef.current) return;
+
+    const controller = new AbortController();
+    generateAbortRef.current = controller;
     setLoading(true);
     setStatusAnnouncement("");
     setError(null);
@@ -252,29 +272,38 @@ export default function Home() {
           "content-type": "application/json",
           authorization: `Bearer ${accessToken}`,
         },
+        signal: controller.signal,
         body: JSON.stringify({ topic, audience, depth, format }),
       });
       const data = await res.json().catch(() => ({}));
+      if (controller.signal.aborted || generateAbortRef.current !== controller) return;
       if (res.status === 401) {
         setSession(null);
         setShowBuilder(true);
         throw new Error("Your session expired. Please sign in again.");
       }
       if (!res.ok) throw new Error(formatApiError(data.error, "Generation failed"));
+      lessonCacheRef.current.clear();
+      localStorage.removeItem(LESSON_KEY);
       setCourse(data.course);
       setView(format === "mindmap" ? "mindmap" : "course");
       setShowBuilder(false);
-      localStorage.removeItem(LESSON_KEY);
       if (typeof data.warning === "string") setError(data.warning);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Something went wrong");
+      if (controller.signal.aborted || (err instanceof Error && err.name === "AbortError")) return;
+      if (generateAbortRef.current === controller) {
+        setError(err instanceof Error ? err.message : "Something went wrong");
+      }
     } finally {
-      setLoading(false);
+      if (generateAbortRef.current === controller) {
+        generateAbortRef.current = null;
+        setLoading(false);
+      }
     }
   }
 
   async function expandModule(moduleId: string) {
-    if (!course || expandingModuleId) return;
+    if (!course || expandingModuleId || generateAbortRef.current) return;
     const targetIndex = course.nodes.findIndex((node) => node.id === moduleId);
     if (targetIndex === -1) return;
     const target = course.nodes[targetIndex];
@@ -283,8 +312,12 @@ export default function Home() {
       setError("Please sign in to add lessons.");
       return;
     }
+    if (generateAbortRef.current) return;
     const moduleNumber = targetIndex + 1;
     const cleanTitle = target.title.replace(/^Module\s+\d+\s*:\s*/i, "");
+
+    const controller = new AbortController();
+    generateAbortRef.current = controller;
     setExpandingModuleId(moduleId);
     setError(null);
     setStatusAnnouncement(`Adding lessons to Module ${moduleNumber}: ${cleanTitle}…`);
@@ -295,6 +328,7 @@ export default function Home() {
           "content-type": "application/json",
           authorization: `Bearer ${accessToken}`,
         },
+        signal: controller.signal,
         body: JSON.stringify({
           topic: course.topic,
           audience: course.audience,
@@ -304,6 +338,7 @@ export default function Home() {
         }),
       });
       const data = await res.json().catch(() => ({}));
+      if (controller.signal.aborted || generateAbortRef.current !== controller) return;
       if (res.status === 401) {
         setSession(null);
         setShowBuilder(true);
@@ -311,7 +346,7 @@ export default function Home() {
       }
       if (!res.ok) throw new Error(formatApiError(data.error, "Could not add lessons"));
       const lessons = Array.isArray(data.course?.nodes) ? data.course.nodes as CourseNode[] : [];
-      setCourse((current) => (current ? appendLessons(current, moduleId, lessons) : current));
+      setCourse((prev) => (prev ? appendLessons(prev, moduleId, lessons) : prev));
       if (lessons.length === 0) {
         setStatusAnnouncement(`No new lessons added to Module ${moduleNumber}: ${cleanTitle}`);
       } else if (lessons.length === 1) {
@@ -321,24 +356,40 @@ export default function Home() {
       }
       if (typeof data.warning === "string") setError(data.warning);
     } catch (err) {
-      setStatusAnnouncement("");
-      setError(err instanceof Error ? err.message : "Something went wrong");
+      if (controller.signal.aborted || (err instanceof Error && err.name === "AbortError")) return;
+      if (generateAbortRef.current === controller) {
+        setStatusAnnouncement("");
+        setError(err instanceof Error ? err.message : "Something went wrong");
+      }
     } finally {
-      setExpandingModuleId(null);
+      if (generateAbortRef.current === controller) {
+        generateAbortRef.current = null;
+        setExpandingModuleId(null);
+      }
     }
   }
 
   async function openLesson(module: CourseNode, lesson: CourseNode, lessonNumber: string) {
     if (!course) return;
-    const cached = loadLessons()[lessonCacheId(course.id, lesson.id)];
+    lessonAbortRef.current?.abort();
+    lessonAbortRef.current = null;
+
+    const cacheKey = lessonCacheId(course.id, lesson.id);
+    const cached = lessonCacheRef.current.get(cacheKey) ?? loadLessons()[cacheKey];
     if (cached) {
+      lessonCacheRef.current.set(cacheKey, cached);
       setSelectedLesson({ module, lesson, lessonNumber, content: cached });
+      setLessonLoading(false);
       setError(null);
       return;
     }
 
+    const controller = new AbortController();
+    lessonAbortRef.current = controller;
     const accessToken = await getAccessToken();
+    if (controller.signal.aborted || lessonAbortRef.current !== controller) return;
     if (!accessToken) {
+      lessonAbortRef.current = null;
       setError("Please sign in to view generated lessons.");
       return;
     }
@@ -352,6 +403,7 @@ export default function Home() {
           "content-type": "application/json",
           authorization: `Bearer ${accessToken}`,
         },
+        signal: controller.signal,
         body: JSON.stringify({
           courseTitle: course.topic,
           audience: course.audience,
@@ -361,21 +413,29 @@ export default function Home() {
         }),
       });
       const data = await res.json().catch(() => ({}));
+      if (controller.signal.aborted || lessonAbortRef.current !== controller) return;
       if (res.status === 401) {
         setSession(null);
         setShowBuilder(true);
         throw new Error("Your session expired. Please sign in again.");
       }
       if (!res.ok) throw new Error(formatApiError(data.error, "Lesson generation failed"));
+      lessonCacheRef.current.set(cacheKey, data.lesson);
       const lessons = loadLessons();
-      lessons[lessonCacheId(course.id, lesson.id)] = data.lesson;
+      lessons[cacheKey] = data.lesson;
       localStorage.setItem(LESSON_KEY, JSON.stringify(lessons));
       setSelectedLesson({ module, lesson, lessonNumber, content: data.lesson });
       if (typeof data.warning === "string") setError(data.warning);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Something went wrong");
+      if (controller.signal.aborted || (err instanceof Error && err.name === "AbortError")) return;
+      if (lessonAbortRef.current === controller) {
+        setError(err instanceof Error ? err.message : "Something went wrong");
+      }
     } finally {
-      setLessonLoading(false);
+      if (lessonAbortRef.current === controller) {
+        lessonAbortRef.current = null;
+        setLessonLoading(false);
+      }
     }
   }
 
@@ -613,6 +673,7 @@ export default function Home() {
               <CourseTree
                 nodes={course.nodes}
                 selectedLessonId={selectedLesson?.lesson.id}
+                loading={loading}
                 expandingModuleId={expandingModuleId}
                 onExpand={expandModule}
                 onLessonSelect={openLesson}

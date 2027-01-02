@@ -9,9 +9,10 @@ type Props = {
   expandingModuleId?: string | null;
   onExpand: (moduleId: string) => void;
   onLessonSelect: (module: CourseNode, lesson: CourseNode, lessonNumber: string) => void;
+  loading?: boolean;
 };
 
-export function CourseTree({ nodes, selectedLessonId, expandingModuleId, onExpand, onLessonSelect }: Props) {
+export function CourseTree({ nodes, selectedLessonId, loading = false, expandingModuleId, onExpand, onLessonSelect }: Props) {
   return (
     <div className="syllabus-list">
       {nodes.map((node, index) => (
@@ -20,6 +21,7 @@ export function CourseTree({ nodes, selectedLessonId, expandingModuleId, onExpan
           module={node}
           moduleIndex={index + 1}
           selectedLessonId={selectedLessonId}
+          loading={loading}
           expandingModuleId={expandingModuleId}
           onExpand={onExpand}
           onLessonSelect={onLessonSelect}
@@ -29,10 +31,11 @@ export function CourseTree({ nodes, selectedLessonId, expandingModuleId, onExpan
   );
 }
 
-function ModuleBlock({ module, moduleIndex, selectedLessonId, expandingModuleId, onExpand, onLessonSelect }: {
+function ModuleBlock({ module, moduleIndex, selectedLessonId, loading, expandingModuleId, onExpand, onLessonSelect }: {
   module: CourseNode;
   moduleIndex: number;
   selectedLessonId?: string;
+  loading: boolean;
   expandingModuleId?: string | null;
   onExpand: (moduleId: string) => void;
   onLessonSelect: (module: CourseNode, lesson: CourseNode, lessonNumber: string) => void;
@@ -79,7 +82,7 @@ function ModuleBlock({ module, moduleIndex, selectedLessonId, expandingModuleId,
         <button
           type="button"
           className="expand-module"
-          disabled={isExpanding}
+          disabled={loading || Boolean(expandingModuleId)}
           aria-busy={isExpanding}
           aria-label={
             isExpanding
