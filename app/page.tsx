@@ -1,11 +1,14 @@
 "use client";
 
-import { FormEvent, KeyboardEvent, forwardRef, useEffect, useRef, useState } from "react";
+import { FormEvent, KeyboardEvent, forwardRef, useEffect, useMemo, useRef, useState } from "react";
+import type { Session } from "@supabase/supabase-js";
+import { getSupabaseBrowserClient } from "@/lib/supabase";
 import { Course, CourseNode, LessonContent } from "@/lib/types";
 import { CourseTree } from "@/components/CourseTree";
 import { MindMap } from "@/components/MindMap";
 
 type View = "course" | "mindmap";
+type AuthMode = "signin" | "signup";
 type Format = Course["format"];
 
 type SelectedLesson = {
@@ -17,9 +20,45 @@ type SelectedLesson = {
 
 const COURSE_KEY = "worthylearn.course";
 const LESSON_KEY = "worthylearn.lessons";
+const OWNER_KEY = "worthylearn.owner";
+const DEFAULT_AUDIENCE = "second-year medical student preparing for Step 1";
+const MAX_PARENT_PATH_LENGTH = 180;
 
-function readError(data: { error?: unknown }, fallback: string) {
-  return typeof data.error === "string" && data.error.trim() ? data.error : fallback;
+function clearStoredCourse() {
+  try {
+    localStorage.removeItem(COURSE_KEY);
+    localStorage.removeItem(LESSON_KEY);
+    localStorage.removeItem(OWNER_KEY);
+  } catch {
+    // Storage unavailable; nothing persisted to clear.
+  }
+}
+
+function storedCourseOwner(): string | null {
+  try {
+    return localStorage.getItem(OWNER_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function formatApiError(payload: unknown, fallback: string): string {
+  if (typeof payload === "string" && payload.trim()) return payload;
+  if (payload && typeof payload === "object") {
+    const record = payload as { formErrors?: unknown; fieldErrors?: Record<string, unknown> };
+    if (Array.isArray(record.formErrors)) {
+      const firstForm = record.formErrors.find((msg) => typeof msg === "string" && msg.trim());
+      if (typeof firstForm === "string") return firstForm;
+    }
+    if (record.fieldErrors && typeof record.fieldErrors === "object") {
+      for (const [field, messages] of Object.entries(record.fieldErrors)) {
+        if (Array.isArray(messages) && typeof messages[0] === "string" && messages[0].trim()) {
+          return `${field}: ${messages[0]}`;
+        }
+      }
+    }
+  }
+  return fallback;
 }
 
 function loadCourse(): Course | null {
@@ -45,8 +84,18 @@ function lessonCacheId(courseId: string, lessonId: string) {
 }
 
 export default function Home() {
+  const supabase = useMemo(() => getSupabaseBrowserClient(), []);
+  const [session, setSession] = useState<Session | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [authMode, setAuthMode] = useState<AuthMode>("signin");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [authLoading, setAuthLoading] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [authNotice, setAuthNotice] = useState<string | null>(null);
+
   const [topic, setTopic] = useState("");
-  const [audience, setAudience] = useState("second-year medical student preparing for Step 1");
+  const [audience, setAudience] = useState(DEFAULT_AUDIENCE);
   const [depth, setDepth] = useState(2);
   const [format, setFormat] = useState<Format>("course");
   const [course, setCourse] = useState<Course | null>(null);
@@ -66,6 +115,58 @@ export default function Home() {
   const lessonCacheRef = useRef<Map<string, LessonContent>>(new Map());
   const lessonAbortRef = useRef<AbortController | null>(null);
   const generateAbortRef = useRef<AbortController | null>(null);
+  const userIdRef = useRef<string | null | undefined>(undefined);
+  const authEpochRef = useRef(0);
+
+  function clearUserContent() {
+    authEpochRef.current += 1;
+    lessonAbortRef.current?.abort();
+    lessonAbortRef.current = null;
+    generateAbortRef.current?.abort();
+    generateAbortRef.current = null;
+    lessonCacheRef.current.clear();
+    setLoading(false);
+    setLessonLoading(false);
+    setExpandingModuleId(null);
+    setStatusAnnouncement("");
+    setCourse(null);
+    setSelectedLesson(null);
+    setShowBuilder(true);
+    setError(null);
+    setTopic("");
+    setAudience(DEFAULT_AUDIENCE);
+    setDepth(2);
+    setFormat("course");
+    setView("course");
+  }
+
+  function restoreCourseFor(userId: string | null) {
+    if (!userId) return;
+    if (storedCourseOwner() !== userId) {
+      clearStoredCourse();
+      return;
+    }
+    const stored = loadCourse();
+    if (!stored) return;
+    setCourse(stored);
+    setTopic(stored.topic);
+    setAudience(stored.audience);
+    setDepth(stored.depth);
+    setFormat(stored.format);
+    setView(stored.format === "mindmap" ? "mindmap" : "course");
+    setShowBuilder(false);
+  }
+
+  function applySession(nextSession: Session | null) {
+    const nextUserId = nextSession?.user.id ?? null;
+    if (userIdRef.current !== nextUserId) {
+      if (userIdRef.current !== undefined) clearUserContent();
+      userIdRef.current = nextUserId;
+      restoreCourseFor(nextUserId);
+    }
+    setSession(nextSession);
+    setReady(true);
+  }
 
   useEffect(() => {
     return () => {
@@ -75,24 +176,46 @@ export default function Home() {
   }, []);
 
   useEffect(() => {
-    const stored = loadCourse();
-    if (stored) {
-      setCourse(stored);
-      setTopic(stored.topic);
-      setAudience(stored.audience);
-      setDepth(stored.depth);
-      setFormat(stored.format);
-      setView(stored.format === "mindmap" ? "mindmap" : "course");
-      setShowBuilder(false);
+    if (!supabase) {
+      applySession(null);
+      setAuthReady(true);
+      return;
     }
-    setReady(true);
-  }, []);
+
+    let active = true;
+    supabase.auth.getSession().then(({ data }) => {
+      if (!active) return;
+      applySession(data.session ?? null);
+      setAuthReady(true);
+    });
+
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, nextSession) => {
+      if (!active) return;
+      applySession(nextSession ?? null);
+      setAuthReady(true);
+    });
+
+    return () => {
+      active = false;
+      subscription.unsubscribe();
+    };
+  }, [supabase]);
+
+  const sessionUserId = session?.user.id ?? null;
 
   useEffect(() => {
-    if (!ready) return;
-    if (course) localStorage.setItem(COURSE_KEY, JSON.stringify(course));
-    else localStorage.removeItem(COURSE_KEY);
-  }, [course, ready]);
+    if (!ready || !sessionUserId || userIdRef.current !== sessionUserId) return;
+    try {
+      if (course) {
+        localStorage.setItem(COURSE_KEY, JSON.stringify(course));
+        localStorage.setItem(OWNER_KEY, sessionUserId);
+      } else {
+        localStorage.removeItem(COURSE_KEY);
+      }
+    } catch {
+      // Storage full or unavailable; the course stays in memory only.
+    }
+  }, [course, ready, sessionUserId]);
 
   useEffect(() => {
     if (!selectedLesson) return;
@@ -133,14 +256,87 @@ export default function Home() {
     };
   }
 
+  async function getAccessToken(): Promise<string | null> {
+    if (!userIdRef.current) return null;
+    if (supabase) {
+      const { data } = await supabase.auth.getSession();
+      if (data.session?.access_token) return data.session.access_token;
+    }
+    return session?.access_token ?? null;
+  }
+
+  async function handleAuthSubmit(e: FormEvent) {
+    e.preventDefault();
+    if (authLoading) return;
+    if (!supabase) {
+      setAuthError("Supabase authentication is not configured.");
+      return;
+    }
+    setAuthLoading(true);
+    setAuthError(null);
+    setAuthNotice(null);
+    try {
+      if (authMode === "signin") {
+        const { error: signInError } = await supabase.auth.signInWithPassword({
+          email: email.trim(),
+          password,
+        });
+        if (signInError) throw signInError;
+        setPassword("");
+      } else {
+        const { data, error: signUpError } = await supabase.auth.signUp({
+          email: email.trim(),
+          password,
+        });
+        if (signUpError) throw signUpError;
+        setPassword("");
+        if (!data.session) {
+          setAuthNotice("Account created. Check your email to confirm your address, then sign in.");
+          setAuthMode("signin");
+        }
+      }
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : "Authentication failed.");
+    } finally {
+      setAuthLoading(false);
+    }
+  }
+
+  async function handleSignOut() {
+    clearUserContent();
+    clearStoredCourse();
+    applySession(null);
+    if (!supabase) return;
+    setAuthLoading(true);
+    try {
+      await supabase.auth.signOut();
+    } finally {
+      setAuthLoading(false);
+    }
+  }
+
   async function generate(e?: FormEvent) {
     e?.preventDefault();
-    if (!topic.trim()) return;
-    if (generateAbortRef.current) return;
+    if (!topic.trim() || loading) return;
+    if (generateAbortRef.current) {
+      generateAbortRef.current.abort();
+      generateAbortRef.current = null;
+      setExpandingModuleId(null);
+      setStatusAnnouncement("");
+    }
 
     lessonAbortRef.current?.abort();
     lessonAbortRef.current = null;
     setLessonLoading(false);
+
+    const epoch = authEpochRef.current;
+    const accessToken = await getAccessToken();
+    if (epoch !== authEpochRef.current) return;
+    if (!accessToken) {
+      setError("Please sign in to generate a course.");
+      return;
+    }
+    if (generateAbortRef.current) return;
 
     const controller = new AbortController();
     generateAbortRef.current = controller;
@@ -151,15 +347,25 @@ export default function Home() {
     try {
       const res = await fetch("/api/generate", {
         method: "POST",
-        headers: { "content-type": "application/json" },
+        headers: {
+          "content-type": "application/json",
+          authorization: `Bearer ${accessToken}`,
+        },
         signal: controller.signal,
         body: JSON.stringify({ topic, audience, depth, format }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (controller.signal.aborted || generateAbortRef.current !== controller) return;
-      if (!res.ok) throw new Error(readError(data, "Generation failed"));
+      if (res.status === 401) {
+        applySession(null);
+        setError("Your session expired. Please sign in again.");
+        return;
+      }
+      if (!res.ok) throw new Error(formatApiError(data.error, "Generation failed"));
       lessonCacheRef.current.clear();
-      localStorage.removeItem(LESSON_KEY);
+      try {
+        localStorage.removeItem(LESSON_KEY);
+      } catch {}
       setCourse(data.course);
       setView(format === "mindmap" ? "mindmap" : "course");
       setShowBuilder(false);
@@ -182,6 +388,14 @@ export default function Home() {
     const targetIndex = course.nodes.findIndex((node) => node.id === moduleId);
     if (targetIndex === -1) return;
     const target = course.nodes[targetIndex];
+    const epoch = authEpochRef.current;
+    const accessToken = await getAccessToken();
+    if (epoch !== authEpochRef.current) return;
+    if (!accessToken) {
+      setError("Please sign in to add lessons.");
+      return;
+    }
+    if (generateAbortRef.current) return;
     const moduleNumber = targetIndex + 1;
     const cleanTitle = target.title.replace(/^Module\s+\d+\s*:\s*/i, "");
 
@@ -193,19 +407,27 @@ export default function Home() {
     try {
       const res = await fetch("/api/generate", {
         method: "POST",
-        headers: { "content-type": "application/json" },
+        headers: {
+          "content-type": "application/json",
+          authorization: `Bearer ${accessToken}`,
+        },
         signal: controller.signal,
         body: JSON.stringify({
           topic: course.topic,
           audience: course.audience,
           depth: course.depth,
           format: course.format,
-          parentPath: [target.title],
+          parentPath: [target.title.slice(0, MAX_PARENT_PATH_LENGTH)],
         }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (controller.signal.aborted || generateAbortRef.current !== controller) return;
-      if (!res.ok) throw new Error(readError(data, "Could not add lessons"));
+      if (res.status === 401) {
+        applySession(null);
+        setError("Your session expired. Please sign in again.");
+        return;
+      }
+      if (!res.ok) throw new Error(formatApiError(data.error, "Could not add lessons"));
       const lessons = Array.isArray(data.course?.nodes) ? data.course.nodes as CourseNode[] : [];
       setCourse((prev) => (prev ? appendLessons(prev, moduleId, lessons) : prev));
       if (lessons.length === 0) {
@@ -247,13 +469,23 @@ export default function Home() {
 
     const controller = new AbortController();
     lessonAbortRef.current = controller;
+    const accessToken = await getAccessToken();
+    if (controller.signal.aborted || lessonAbortRef.current !== controller) return;
+    if (!accessToken) {
+      lessonAbortRef.current = null;
+      setError("Please sign in to view generated lessons.");
+      return;
+    }
     setSelectedLesson({ module, lesson, lessonNumber });
     setLessonLoading(true);
     setError(null);
     try {
       const res = await fetch("/api/lesson", {
         method: "POST",
-        headers: { "content-type": "application/json" },
+        headers: {
+          "content-type": "application/json",
+          authorization: `Bearer ${accessToken}`,
+        },
         signal: controller.signal,
         body: JSON.stringify({
           courseTitle: course.topic,
@@ -263,13 +495,20 @@ export default function Home() {
           lessonNumber,
         }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (controller.signal.aborted || lessonAbortRef.current !== controller) return;
-      if (!res.ok) throw new Error(readError(data, "Lesson generation failed"));
+      if (res.status === 401) {
+        applySession(null);
+        setError("Your session expired. Please sign in again.");
+        return;
+      }
+      if (!res.ok) throw new Error(formatApiError(data.error, "Lesson generation failed"));
       lessonCacheRef.current.set(cacheKey, data.lesson);
-      const lessons = loadLessons();
-      lessons[cacheKey] = data.lesson;
-      localStorage.setItem(LESSON_KEY, JSON.stringify(lessons));
+      try {
+        const lessons = loadLessons();
+        lessons[cacheKey] = data.lesson;
+        localStorage.setItem(LESSON_KEY, JSON.stringify(lessons));
+      } catch {}
       setSelectedLesson({ module, lesson, lessonNumber, content: data.lesson });
       if (typeof data.warning === "string") setError(data.warning);
     } catch (err) {
@@ -349,15 +588,25 @@ export default function Home() {
   );
 
   return (
-    <main className={course && !showBuilder ? "study-mode" : "start-mode"}>
+    <main className={session && course && !showBuilder ? "study-mode" : "start-mode"}>
       <div className="sr-only" role="status" aria-live="polite" aria-atomic="true">
         {statusMessage}
       </div>
 
-      {(!course || showBuilder) && (
+      {(!session || !course || showBuilder) && (
         <section className="hero">
           <nav>
             <div className="brand">WorthyLearn</div>
+            <div className="nav-actions">
+              {session ? (
+                <>
+                  <span className="auth-user">{session.user.email || "Signed in"}</span>
+                  <button type="button" onClick={handleSignOut}>Sign out</button>
+                </>
+              ) : (
+                <a href="#auth">Sign in</a>
+              )}
+            </div>
           </nav>
           <div className="hero-grid">
             <div>
@@ -366,19 +615,100 @@ export default function Home() {
                 Enter a topic, get a syllabus, then open any lesson. Your course stays in this browser.
               </p>
             </div>
-            {builder}
+            {!authReady ? (
+              <div className="generator auth-card">
+                <p className="lede">Checking your session…</p>
+              </div>
+            ) : !session ? (
+              <form id="auth" className="generator auth-card" onSubmit={handleAuthSubmit}>
+                <div>
+                  <p className="eyebrow">Learner authentication</p>
+                  <h2 className="auth-heading">{authMode === "signin" ? "Sign in to build courses" : "Create your account"}</h2>
+                  <p className="auth-subtext">
+                    Sign in with your WorthyLearn account to generate syllabi, open lessons, and save courses privately.
+                  </p>
+                </div>
+                <div className="format-row" role="group" aria-label="Authentication mode">
+                  <button
+                    type="button"
+                    aria-pressed={authMode === "signin"}
+                    className={authMode === "signin" ? "active" : ""}
+                    onClick={() => {
+                      setAuthMode("signin");
+                      setAuthError(null);
+                    }}
+                  >
+                    Sign in
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={authMode === "signup"}
+                    className={authMode === "signup" ? "active" : ""}
+                    onClick={() => {
+                      setAuthMode("signup");
+                      setAuthError(null);
+                    }}
+                  >
+                    Create account
+                  </button>
+                </div>
+                <label>
+                  Email
+                  <input
+                    type="email"
+                    autoComplete="email"
+                    required
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder="learner@example.com"
+                  />
+                </label>
+                <label>
+                  Password
+                  <input
+                    type="password"
+                    autoComplete={authMode === "signin" ? "current-password" : "new-password"}
+                    minLength={6}
+                    required
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="At least 6 characters"
+                  />
+                </label>
+                <button className="primary" disabled={authLoading || !supabase || !email.trim() || !password}>
+                  {authLoading
+                    ? authMode === "signin" ? "Signing in…" : "Creating account…"
+                    : authMode === "signin" ? "Sign in" : "Create account"}
+                </button>
+                {!supabase && (
+                  <p className="auth-subtext">
+                    Authentication is unavailable because Supabase client settings are not configured.
+                  </p>
+                )}
+                {authNotice && <p className="auth-notice" role="status">{authNotice}</p>}
+                <div className="alert-region" role="alert" aria-live="assertive" aria-atomic="true">
+                  {authError && <p className="error">{authError}</p>}
+                </div>
+              </form>
+            ) : (
+              builder
+            )}
           </div>
         </section>
       )}
 
-      {course && !showBuilder && (
+      {session && course && !showBuilder && (
         <div className="study-shell">
           <header className="study-bar">
             <div>
               <div className="brand">WorthyLearn</div>
               <p className="study-topic">{course.topic}</p>
             </div>
-            <button type="button" onClick={() => setShowBuilder(true)}>New course</button>
+            <div className="nav-actions">
+              <span className="auth-user">{session.user.email || "Signed in"}</span>
+              <button type="button" onClick={() => setShowBuilder(true)}>New course</button>
+              <button type="button" onClick={handleSignOut}>Sign out</button>
+            </div>
           </header>
           {error && <p className="error study-error">{error}</p>}
 

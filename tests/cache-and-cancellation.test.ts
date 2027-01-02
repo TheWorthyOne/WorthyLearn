@@ -6,6 +6,34 @@ import path from "node:path";
 import { callAiJson } from "../lib/ai";
 import { POST as lessonPOST } from "../app/api/lesson/route";
 import { POST as generatePOST } from "../app/api/generate/route";
+import { resetRateLimits } from "../lib/rate-limit";
+
+process.env.NEXT_PUBLIC_SUPABASE_URL = "http://supabase.test";
+process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = "test-anon-key";
+delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+
+test.beforeEach(() => resetRateLimits());
+
+const TEST_AUTH_HEADERS = {
+  "content-type": "application/json",
+  authorization: "Bearer test-user-jwt",
+};
+
+function withSupabaseAuth(aiFetch: (input: any, init?: RequestInit) => Promise<Response>): typeof fetch {
+  return (async (input: any, init?: RequestInit) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : String(input?.url || "");
+    if (url.includes("/auth/v1/user")) {
+      return new Response(
+        JSON.stringify({ id: "00000000-0000-0000-0000-000000000001", email: "learner@example.com" }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }
+    if (url.includes("/rest/v1/courses")) {
+      return new Response(JSON.stringify([]), { status: 201, headers: { "content-type": "application/json" } });
+    }
+    return aiFetch(input, init);
+  }) as typeof fetch;
+}
 
 function withEnv(overrides: Record<string, string | undefined>, fn: () => Promise<void>) {
   const previous: Record<string, string | undefined> = {};
@@ -159,7 +187,7 @@ test("POST /api/lesson forwards req.signal, aborts upstream without fallback syn
   let fetchCalls = 0;
   let upstreamAborted = false;
 
-  globalThis.fetch = (async (_input: any, init?: RequestInit) => {
+  globalThis.fetch = withSupabaseAuth(async (_input: any, init?: RequestInit) => {
     fetchCalls += 1;
     const signal = init?.signal;
     return await new Promise<Response>((_resolve, reject) => {
@@ -192,7 +220,7 @@ test("POST /api/lesson forwards req.signal, aborts upstream without fallback syn
       const res = await lessonPOST(
         new Request("http://localhost/api/lesson", {
           method: "POST",
-          headers: { "content-type": "application/json" },
+          headers: TEST_AUTH_HEADERS,
           signal: preAborted.signal,
           body: validBody,
         }),
@@ -214,7 +242,7 @@ test("POST /api/lesson forwards req.signal, aborts upstream without fallback syn
         const pending = lessonPOST(
           new Request("http://localhost/api/lesson", {
             method: "POST",
-            headers: { "content-type": "application/json" },
+            headers: TEST_AUTH_HEADERS,
             signal: controller.signal,
             body: validBody,
           }),
@@ -236,7 +264,7 @@ test("POST /api/lesson forwards req.signal, aborts upstream without fallback syn
       const res = await lessonPOST(
         new Request("http://localhost/api/lesson", {
           method: "POST",
-          headers: { "content-type": "application/json" },
+          headers: TEST_AUTH_HEADERS,
           body: validBody,
         }),
       );
@@ -254,7 +282,7 @@ test("POST /api/generate forwards req.signal, aborts upstream without fallback s
   let fetchCalls = 0;
   let upstreamAborted = false;
 
-  globalThis.fetch = (async (_input: any, init?: RequestInit) => {
+  globalThis.fetch = withSupabaseAuth(async (_input: any, init?: RequestInit) => {
     fetchCalls += 1;
     const signal = init?.signal;
     return await new Promise<Response>((_resolve, reject) => {
@@ -283,7 +311,6 @@ test("POST /api/generate forwards req.signal, aborts upstream without fallback s
     await withEnv(
       {
         AI_API_KEY: undefined,
-        NEXT_PUBLIC_SUPABASE_URL: undefined,
         SUPABASE_SERVICE_ROLE_KEY: undefined,
       },
       async () => {
@@ -292,7 +319,7 @@ test("POST /api/generate forwards req.signal, aborts upstream without fallback s
         const res = await generatePOST(
           new Request("http://localhost/api/generate", {
             method: "POST",
-            headers: { "content-type": "application/json" },
+            headers: TEST_AUTH_HEADERS,
             signal: preAborted.signal,
             body: validBody,
           }),
@@ -309,7 +336,6 @@ test("POST /api/generate forwards req.signal, aborts upstream without fallback s
         AI_API_KEY: "test-key",
         AI_MODEL: "model-1",
         AI_FALLBACK_MODELS: "model-2,model-3",
-        NEXT_PUBLIC_SUPABASE_URL: undefined,
         SUPABASE_SERVICE_ROLE_KEY: undefined,
       },
       async () => {
@@ -317,7 +343,7 @@ test("POST /api/generate forwards req.signal, aborts upstream without fallback s
         const pending = generatePOST(
           new Request("http://localhost/api/generate", {
             method: "POST",
-            headers: { "content-type": "application/json" },
+            headers: TEST_AUTH_HEADERS,
             signal: controller.signal,
             body: validBody,
           }),
@@ -340,7 +366,6 @@ test("POST /api/generate forwards req.signal, aborts upstream without fallback s
         AI_API_KEY: "test-key",
         AI_MODEL: "model-1",
         AI_FALLBACK_MODELS: "model-2,model-3",
-        NEXT_PUBLIC_SUPABASE_URL: undefined,
         SUPABASE_SERVICE_ROLE_KEY: undefined,
       },
       async () => {
@@ -348,7 +373,7 @@ test("POST /api/generate forwards req.signal, aborts upstream without fallback s
         upstreamAborted = false;
         let capturedMaxTokens: number | undefined;
         const prevMockFetch = globalThis.fetch;
-        globalThis.fetch = (async (input: any, init?: RequestInit) => {
+        globalThis.fetch = withSupabaseAuth(async (input: any, init?: RequestInit) => {
           if (init?.body && typeof init.body === "string") {
             capturedMaxTokens = JSON.parse(init.body).max_tokens;
           }
@@ -360,7 +385,7 @@ test("POST /api/generate forwards req.signal, aborts upstream without fallback s
           const pending = generatePOST(
             new Request("http://localhost/api/generate", {
               method: "POST",
-              headers: { "content-type": "application/json" },
+              headers: TEST_AUTH_HEADERS,
               signal: controller.signal,
               body: JSON.stringify({
                 topic: "Renal Physiology",
@@ -391,14 +416,13 @@ test("POST /api/generate forwards req.signal, aborts upstream without fallback s
     await withEnv(
       {
         AI_API_KEY: undefined,
-        NEXT_PUBLIC_SUPABASE_URL: undefined,
         SUPABASE_SERVICE_ROLE_KEY: undefined,
       },
       async () => {
         const res = await generatePOST(
           new Request("http://localhost/api/generate", {
             method: "POST",
-            headers: { "content-type": "application/json" },
+            headers: TEST_AUTH_HEADERS,
             body: validBody,
           }),
         );
@@ -436,7 +460,7 @@ test("benchmark & regression guard: client caching, cancellation, and expand-mod
   let postFixUpstreamCalls = 0;
   let postFixAbortedCalls = 0;
 
-  globalThis.fetch = (async (_input: any, init?: RequestInit) => {
+  globalThis.fetch = withSupabaseAuth(async (_input: any, init?: RequestInit) => {
     postFixUpstreamCalls += 1;
     const signal = init?.signal;
     return await new Promise<Response>((resolve, reject) => {
@@ -500,7 +524,7 @@ test("benchmark & regression guard: client caching, cancellation, and expand-mod
             lessonPOST(
               new Request("http://localhost/api/lesson", {
                 method: "POST",
-                headers: { "content-type": "application/json" },
+                headers: TEST_AUTH_HEADERS,
                 signal: controller.signal,
                 body: JSON.stringify({
                   courseTitle: "Renal Physiology",
