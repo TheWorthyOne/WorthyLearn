@@ -20,6 +20,27 @@ type SelectedLesson = {
 
 const COURSE_KEY = "worthylearn.course";
 const LESSON_KEY = "worthylearn.lessons";
+const OWNER_KEY = "worthylearn.owner";
+const DEFAULT_AUDIENCE = "second-year medical student preparing for Step 1";
+const MAX_PARENT_PATH_LENGTH = 180;
+
+function clearStoredCourse() {
+  try {
+    localStorage.removeItem(COURSE_KEY);
+    localStorage.removeItem(LESSON_KEY);
+    localStorage.removeItem(OWNER_KEY);
+  } catch {
+    // Storage unavailable; nothing persisted to clear.
+  }
+}
+
+function storedCourseOwner(): string | null {
+  try {
+    return localStorage.getItem(OWNER_KEY);
+  } catch {
+    return null;
+  }
+}
 
 function formatApiError(payload: unknown, fallback: string): string {
   if (typeof payload === "string" && payload.trim()) return payload;
@@ -74,7 +95,7 @@ export default function Home() {
   const [authNotice, setAuthNotice] = useState<string | null>(null);
 
   const [topic, setTopic] = useState("");
-  const [audience, setAudience] = useState("second-year medical student preparing for Step 1");
+  const [audience, setAudience] = useState(DEFAULT_AUDIENCE);
   const [depth, setDepth] = useState(2);
   const [format, setFormat] = useState<Format>("course");
   const [course, setCourse] = useState<Course | null>(null);
@@ -91,9 +112,72 @@ export default function Home() {
   const lessonReaderRef = useRef<HTMLElement>(null);
   const outlineTabRef = useRef<HTMLButtonElement>(null);
   const mapTabRef = useRef<HTMLButtonElement>(null);
+  const lessonCacheRef = useRef<Map<string, LessonContent>>(new Map());
+  const lessonAbortRef = useRef<AbortController | null>(null);
+  const generateAbortRef = useRef<AbortController | null>(null);
+  const userIdRef = useRef<string | null | undefined>(undefined);
+  const authEpochRef = useRef(0);
+
+  function clearUserContent() {
+    authEpochRef.current += 1;
+    lessonAbortRef.current?.abort();
+    lessonAbortRef.current = null;
+    generateAbortRef.current?.abort();
+    generateAbortRef.current = null;
+    lessonCacheRef.current.clear();
+    setLoading(false);
+    setLessonLoading(false);
+    setExpandingModuleId(null);
+    setStatusAnnouncement("");
+    setCourse(null);
+    setSelectedLesson(null);
+    setShowBuilder(true);
+    setError(null);
+    setTopic("");
+    setAudience(DEFAULT_AUDIENCE);
+    setDepth(2);
+    setFormat("course");
+    setView("course");
+  }
+
+  function restoreCourseFor(userId: string | null) {
+    if (!userId) return;
+    if (storedCourseOwner() !== userId) {
+      clearStoredCourse();
+      return;
+    }
+    const stored = loadCourse();
+    if (!stored) return;
+    setCourse(stored);
+    setTopic(stored.topic);
+    setAudience(stored.audience);
+    setDepth(stored.depth);
+    setFormat(stored.format);
+    setView(stored.format === "mindmap" ? "mindmap" : "course");
+    setShowBuilder(false);
+  }
+
+  function applySession(nextSession: Session | null) {
+    const nextUserId = nextSession?.user.id ?? null;
+    if (userIdRef.current !== nextUserId) {
+      if (userIdRef.current !== undefined) clearUserContent();
+      userIdRef.current = nextUserId;
+      restoreCourseFor(nextUserId);
+    }
+    setSession(nextSession);
+    setReady(true);
+  }
+
+  useEffect(() => {
+    return () => {
+      lessonAbortRef.current?.abort();
+      generateAbortRef.current?.abort();
+    };
+  }, []);
 
   useEffect(() => {
     if (!supabase) {
+      applySession(null);
       setAuthReady(true);
       return;
     }
@@ -101,13 +185,13 @@ export default function Home() {
     let active = true;
     supabase.auth.getSession().then(({ data }) => {
       if (!active) return;
-      setSession(data.session ?? null);
+      applySession(data.session ?? null);
       setAuthReady(true);
     });
 
     const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, nextSession) => {
       if (!active) return;
-      setSession(nextSession ?? null);
+      applySession(nextSession ?? null);
       setAuthReady(true);
     });
 
@@ -117,25 +201,21 @@ export default function Home() {
     };
   }, [supabase]);
 
-  useEffect(() => {
-    const stored = loadCourse();
-    if (stored) {
-      setCourse(stored);
-      setTopic(stored.topic);
-      setAudience(stored.audience);
-      setDepth(stored.depth);
-      setFormat(stored.format);
-      setView(stored.format === "mindmap" ? "mindmap" : "course");
-      setShowBuilder(false);
-    }
-    setReady(true);
-  }, []);
+  const sessionUserId = session?.user.id ?? null;
 
   useEffect(() => {
-    if (!ready) return;
-    if (course) localStorage.setItem(COURSE_KEY, JSON.stringify(course));
-    else localStorage.removeItem(COURSE_KEY);
-  }, [course, ready]);
+    if (!ready || !sessionUserId || userIdRef.current !== sessionUserId) return;
+    try {
+      if (course) {
+        localStorage.setItem(COURSE_KEY, JSON.stringify(course));
+        localStorage.setItem(OWNER_KEY, sessionUserId);
+      } else {
+        localStorage.removeItem(COURSE_KEY);
+      }
+    } catch {
+      // Storage full or unavailable; the course stays in memory only.
+    }
+  }, [course, ready, sessionUserId]);
 
   useEffect(() => {
     if (!selectedLesson) return;
@@ -177,6 +257,7 @@ export default function Home() {
   }
 
   async function getAccessToken(): Promise<string | null> {
+    if (!userIdRef.current) return null;
     if (supabase) {
       const { data } = await supabase.auth.getSession();
       if (data.session?.access_token) return data.session.access_token;
@@ -186,6 +267,7 @@ export default function Home() {
 
   async function handleAuthSubmit(e: FormEvent) {
     e.preventDefault();
+    if (authLoading) return;
     if (!supabase) {
       setAuthError("Supabase authentication is not configured.");
       return;
@@ -221,26 +303,43 @@ export default function Home() {
   }
 
   async function handleSignOut() {
-    if (supabase) {
+    clearUserContent();
+    clearStoredCourse();
+    applySession(null);
+    if (!supabase) return;
+    setAuthLoading(true);
+    try {
       await supabase.auth.signOut();
+    } finally {
+      setAuthLoading(false);
     }
-    setSession(null);
-    setCourse(null);
-    setSelectedLesson(null);
-    setShowBuilder(true);
-    setError(null);
-    localStorage.removeItem(COURSE_KEY);
-    localStorage.removeItem(LESSON_KEY);
   }
 
   async function generate(e?: FormEvent) {
     e?.preventDefault();
-    if (!topic.trim()) return;
+    if (!topic.trim() || loading) return;
+    if (generateAbortRef.current) {
+      generateAbortRef.current.abort();
+      generateAbortRef.current = null;
+      setExpandingModuleId(null);
+      setStatusAnnouncement("");
+    }
+
+    lessonAbortRef.current?.abort();
+    lessonAbortRef.current = null;
+    setLessonLoading(false);
+
+    const epoch = authEpochRef.current;
     const accessToken = await getAccessToken();
+    if (epoch !== authEpochRef.current) return;
     if (!accessToken) {
       setError("Please sign in to generate a course.");
       return;
     }
+    if (generateAbortRef.current) return;
+
+    const controller = new AbortController();
+    generateAbortRef.current = controller;
     setLoading(true);
     setStatusAnnouncement("");
     setError(null);
@@ -252,39 +351,56 @@ export default function Home() {
           "content-type": "application/json",
           authorization: `Bearer ${accessToken}`,
         },
+        signal: controller.signal,
         body: JSON.stringify({ topic, audience, depth, format }),
       });
       const data = await res.json().catch(() => ({}));
+      if (controller.signal.aborted || generateAbortRef.current !== controller) return;
       if (res.status === 401) {
-        setSession(null);
-        setShowBuilder(true);
-        throw new Error("Your session expired. Please sign in again.");
+        applySession(null);
+        setError("Your session expired. Please sign in again.");
+        return;
       }
       if (!res.ok) throw new Error(formatApiError(data.error, "Generation failed"));
+      lessonCacheRef.current.clear();
+      try {
+        localStorage.removeItem(LESSON_KEY);
+      } catch {}
       setCourse(data.course);
       setView(format === "mindmap" ? "mindmap" : "course");
       setShowBuilder(false);
-      localStorage.removeItem(LESSON_KEY);
       if (typeof data.warning === "string") setError(data.warning);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Something went wrong");
+      if (controller.signal.aborted || (err instanceof Error && err.name === "AbortError")) return;
+      if (generateAbortRef.current === controller) {
+        setError(err instanceof Error ? err.message : "Something went wrong");
+      }
     } finally {
-      setLoading(false);
+      if (generateAbortRef.current === controller) {
+        generateAbortRef.current = null;
+        setLoading(false);
+      }
     }
   }
 
   async function expandModule(moduleId: string) {
-    if (!course || expandingModuleId) return;
+    if (!course || expandingModuleId || generateAbortRef.current) return;
     const targetIndex = course.nodes.findIndex((node) => node.id === moduleId);
     if (targetIndex === -1) return;
     const target = course.nodes[targetIndex];
+    const epoch = authEpochRef.current;
     const accessToken = await getAccessToken();
+    if (epoch !== authEpochRef.current) return;
     if (!accessToken) {
       setError("Please sign in to add lessons.");
       return;
     }
+    if (generateAbortRef.current) return;
     const moduleNumber = targetIndex + 1;
     const cleanTitle = target.title.replace(/^Module\s+\d+\s*:\s*/i, "");
+
+    const controller = new AbortController();
+    generateAbortRef.current = controller;
     setExpandingModuleId(moduleId);
     setError(null);
     setStatusAnnouncement(`Adding lessons to Module ${moduleNumber}: ${cleanTitle}…`);
@@ -295,23 +411,25 @@ export default function Home() {
           "content-type": "application/json",
           authorization: `Bearer ${accessToken}`,
         },
+        signal: controller.signal,
         body: JSON.stringify({
           topic: course.topic,
           audience: course.audience,
           depth: course.depth,
           format: course.format,
-          parentPath: [target.title],
+          parentPath: [target.title.slice(0, MAX_PARENT_PATH_LENGTH)],
         }),
       });
       const data = await res.json().catch(() => ({}));
+      if (controller.signal.aborted || generateAbortRef.current !== controller) return;
       if (res.status === 401) {
-        setSession(null);
-        setShowBuilder(true);
-        throw new Error("Your session expired. Please sign in again.");
+        applySession(null);
+        setError("Your session expired. Please sign in again.");
+        return;
       }
       if (!res.ok) throw new Error(formatApiError(data.error, "Could not add lessons"));
       const lessons = Array.isArray(data.course?.nodes) ? data.course.nodes as CourseNode[] : [];
-      setCourse((current) => (current ? appendLessons(current, moduleId, lessons) : current));
+      setCourse((prev) => (prev ? appendLessons(prev, moduleId, lessons) : prev));
       if (lessons.length === 0) {
         setStatusAnnouncement(`No new lessons added to Module ${moduleNumber}: ${cleanTitle}`);
       } else if (lessons.length === 1) {
@@ -321,24 +439,40 @@ export default function Home() {
       }
       if (typeof data.warning === "string") setError(data.warning);
     } catch (err) {
-      setStatusAnnouncement("");
-      setError(err instanceof Error ? err.message : "Something went wrong");
+      if (controller.signal.aborted || (err instanceof Error && err.name === "AbortError")) return;
+      if (generateAbortRef.current === controller) {
+        setStatusAnnouncement("");
+        setError(err instanceof Error ? err.message : "Something went wrong");
+      }
     } finally {
-      setExpandingModuleId(null);
+      if (generateAbortRef.current === controller) {
+        generateAbortRef.current = null;
+        setExpandingModuleId(null);
+      }
     }
   }
 
   async function openLesson(module: CourseNode, lesson: CourseNode, lessonNumber: string) {
     if (!course) return;
-    const cached = loadLessons()[lessonCacheId(course.id, lesson.id)];
+    lessonAbortRef.current?.abort();
+    lessonAbortRef.current = null;
+
+    const cacheKey = lessonCacheId(course.id, lesson.id);
+    const cached = lessonCacheRef.current.get(cacheKey) ?? loadLessons()[cacheKey];
     if (cached) {
+      lessonCacheRef.current.set(cacheKey, cached);
       setSelectedLesson({ module, lesson, lessonNumber, content: cached });
+      setLessonLoading(false);
       setError(null);
       return;
     }
 
+    const controller = new AbortController();
+    lessonAbortRef.current = controller;
     const accessToken = await getAccessToken();
+    if (controller.signal.aborted || lessonAbortRef.current !== controller) return;
     if (!accessToken) {
+      lessonAbortRef.current = null;
       setError("Please sign in to view generated lessons.");
       return;
     }
@@ -352,6 +486,7 @@ export default function Home() {
           "content-type": "application/json",
           authorization: `Bearer ${accessToken}`,
         },
+        signal: controller.signal,
         body: JSON.stringify({
           courseTitle: course.topic,
           audience: course.audience,
@@ -361,21 +496,31 @@ export default function Home() {
         }),
       });
       const data = await res.json().catch(() => ({}));
+      if (controller.signal.aborted || lessonAbortRef.current !== controller) return;
       if (res.status === 401) {
-        setSession(null);
-        setShowBuilder(true);
-        throw new Error("Your session expired. Please sign in again.");
+        applySession(null);
+        setError("Your session expired. Please sign in again.");
+        return;
       }
       if (!res.ok) throw new Error(formatApiError(data.error, "Lesson generation failed"));
-      const lessons = loadLessons();
-      lessons[lessonCacheId(course.id, lesson.id)] = data.lesson;
-      localStorage.setItem(LESSON_KEY, JSON.stringify(lessons));
+      lessonCacheRef.current.set(cacheKey, data.lesson);
+      try {
+        const lessons = loadLessons();
+        lessons[cacheKey] = data.lesson;
+        localStorage.setItem(LESSON_KEY, JSON.stringify(lessons));
+      } catch {}
       setSelectedLesson({ module, lesson, lessonNumber, content: data.lesson });
       if (typeof data.warning === "string") setError(data.warning);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Something went wrong");
+      if (controller.signal.aborted || (err instanceof Error && err.name === "AbortError")) return;
+      if (lessonAbortRef.current === controller) {
+        setError(err instanceof Error ? err.message : "Something went wrong");
+      }
     } finally {
-      setLessonLoading(false);
+      if (lessonAbortRef.current === controller) {
+        lessonAbortRef.current = null;
+        setLessonLoading(false);
+      }
     }
   }
 
@@ -613,6 +758,7 @@ export default function Home() {
               <CourseTree
                 nodes={course.nodes}
                 selectedLessonId={selectedLesson?.lesson.id}
+                loading={loading}
                 expandingModuleId={expandingModuleId}
                 onExpand={expandModule}
                 onLessonSelect={openLesson}
