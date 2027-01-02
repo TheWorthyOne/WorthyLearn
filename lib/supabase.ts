@@ -34,34 +34,6 @@ export function getSupabaseUserClient(accessToken: string): SupabaseClient | nul
   });
 }
 
-export function extractAccessToken(req: Request): string | null {
-  const authHeader = req.headers.get("authorization");
-  if (authHeader) {
-    const match = authHeader.match(/^Bearer\s+(.+)$/i);
-    const token = match?.[1]?.trim();
-    if (token) return token;
-  }
-
-  const cookieHeader = req.headers.get("cookie");
-  if (cookieHeader) {
-    for (const part of cookieHeader.split(";")) {
-      const [rawName, ...rest] = part.split("=");
-      if (rawName?.trim() === "sb-access-token") {
-        const value = rest.join("=").trim();
-        if (value) {
-          try {
-            return decodeURIComponent(value);
-          } catch {
-            return value;
-          }
-        }
-      }
-    }
-  }
-
-  return null;
-}
-
 export function getSupabaseServiceClient(): SupabaseClient | null {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
   const key = process.env.SUPABASE_SERVICE_ROLE_KEY;

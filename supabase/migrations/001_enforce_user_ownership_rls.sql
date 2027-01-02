@@ -39,11 +39,13 @@ alter table public.courses enable row level security;
 drop policy if exists "Users can read their own courses" on public.courses;
 create policy "Users can read their own courses"
   on public.courses for select
+  to authenticated
   using (auth.uid() is not null and auth.uid() = user_id);
 
 drop policy if exists "Users can insert their own courses" on public.courses;
 create policy "Users can insert their own courses"
   on public.courses for insert
+  to authenticated
   with check (auth.uid() is not null and auth.uid() = user_id);
 
 create index if not exists courses_user_id_idx on public.courses(user_id);

@@ -5,10 +5,11 @@ import { CourseNode } from "@/lib/types";
 type Props = {
   topic: string;
   nodes: CourseNode[];
+  selectedLessonId?: string;
   onLessonSelect: (module: CourseNode, lesson: CourseNode, lessonNumber: string) => void;
 };
 
-export function MindMap({ topic, nodes, onLessonSelect }: Props) {
+export function MindMap({ topic, nodes, selectedLessonId, onLessonSelect }: Props) {
   return (
     <section className="roadmap-map" aria-label="Course mind map">
       <div className="map-title">{topic}</div>
@@ -22,6 +23,7 @@ export function MindMap({ topic, nodes, onLessonSelect }: Props) {
               <ol className="map-lessons">
                 {module.children.map((lesson, lessonIndex) => {
                   const lessonNumber = `${moduleIndex + 1}.${lessonIndex + 1}`;
+                  const current = lesson.id === selectedLessonId;
                   return (
                     <li
                       key={lesson.id}
@@ -29,6 +31,8 @@ export function MindMap({ topic, nodes, onLessonSelect }: Props) {
                     >
                       <button
                         type="button"
+                        className={current ? "current" : undefined}
+                        aria-current={current ? "page" : undefined}
                         onClick={() => onLessonSelect(module, lesson, lessonNumber)}
                       >
                         {lesson.title}
