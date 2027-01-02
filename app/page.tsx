@@ -20,6 +20,7 @@ type SelectedLesson = {
 
 const COURSE_KEY = "worthylearn.course";
 const LESSON_KEY = "worthylearn.lessons";
+const OWNER_KEY = "worthylearn.owner";
 
 function formatApiError(payload: unknown, fallback: string): string {
   if (typeof payload === "string" && payload.trim()) return payload;
@@ -94,6 +95,55 @@ export default function Home() {
   const lessonCacheRef = useRef<Map<string, LessonContent>>(new Map());
   const lessonAbortRef = useRef<AbortController | null>(null);
   const generateAbortRef = useRef<AbortController | null>(null);
+  const userIdRef = useRef<string | null | undefined>(undefined);
+  const authEpochRef = useRef(0);
+
+  function clearUserContent() {
+    authEpochRef.current += 1;
+    lessonAbortRef.current?.abort();
+    lessonAbortRef.current = null;
+    generateAbortRef.current?.abort();
+    generateAbortRef.current = null;
+    lessonCacheRef.current.clear();
+    setLoading(false);
+    setLessonLoading(false);
+    setExpandingModuleId(null);
+    setStatusAnnouncement("");
+    setCourse(null);
+    setSelectedLesson(null);
+    setShowBuilder(true);
+    setError(null);
+  }
+
+  function restoreCourseFor(userId: string | null) {
+    if (!userId) return;
+    if (localStorage.getItem(OWNER_KEY) !== userId) {
+      localStorage.removeItem(COURSE_KEY);
+      localStorage.removeItem(LESSON_KEY);
+      localStorage.removeItem(OWNER_KEY);
+      return;
+    }
+    const stored = loadCourse();
+    if (!stored) return;
+    setCourse(stored);
+    setTopic(stored.topic);
+    setAudience(stored.audience);
+    setDepth(stored.depth);
+    setFormat(stored.format);
+    setView(stored.format === "mindmap" ? "mindmap" : "course");
+    setShowBuilder(false);
+  }
+
+  function applySession(nextSession: Session | null) {
+    const nextUserId = nextSession?.user.id ?? null;
+    if (userIdRef.current !== nextUserId) {
+      if (userIdRef.current !== undefined) clearUserContent();
+      userIdRef.current = nextUserId;
+      restoreCourseFor(nextUserId);
+    }
+    setSession(nextSession);
+    setReady(true);
+  }
 
   useEffect(() => {
     return () => {
@@ -104,6 +154,7 @@ export default function Home() {
 
   useEffect(() => {
     if (!supabase) {
+      applySession(null);
       setAuthReady(true);
       return;
     }
@@ -111,13 +162,13 @@ export default function Home() {
     let active = true;
     supabase.auth.getSession().then(({ data }) => {
       if (!active) return;
-      setSession(data.session ?? null);
+      applySession(data.session ?? null);
       setAuthReady(true);
     });
 
     const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, nextSession) => {
       if (!active) return;
-      setSession(nextSession ?? null);
+      applySession(nextSession ?? null);
       setAuthReady(true);
     });
 
@@ -127,25 +178,17 @@ export default function Home() {
     };
   }, [supabase]);
 
-  useEffect(() => {
-    const stored = loadCourse();
-    if (stored) {
-      setCourse(stored);
-      setTopic(stored.topic);
-      setAudience(stored.audience);
-      setDepth(stored.depth);
-      setFormat(stored.format);
-      setView(stored.format === "mindmap" ? "mindmap" : "course");
-      setShowBuilder(false);
-    }
-    setReady(true);
-  }, []);
+  const sessionUserId = session?.user.id ?? null;
 
   useEffect(() => {
-    if (!ready) return;
-    if (course) localStorage.setItem(COURSE_KEY, JSON.stringify(course));
-    else localStorage.removeItem(COURSE_KEY);
-  }, [course, ready]);
+    if (!ready || !sessionUserId || userIdRef.current !== sessionUserId) return;
+    if (course) {
+      localStorage.setItem(COURSE_KEY, JSON.stringify(course));
+      localStorage.setItem(OWNER_KEY, sessionUserId);
+    } else {
+      localStorage.removeItem(COURSE_KEY);
+    }
+  }, [course, ready, sessionUserId]);
 
   useEffect(() => {
     if (!selectedLesson) return;
@@ -231,16 +274,14 @@ export default function Home() {
   }
 
   async function handleSignOut() {
+    clearUserContent();
+    localStorage.removeItem(COURSE_KEY);
+    localStorage.removeItem(LESSON_KEY);
+    localStorage.removeItem(OWNER_KEY);
     if (supabase) {
       await supabase.auth.signOut();
     }
-    setSession(null);
-    setCourse(null);
-    setSelectedLesson(null);
-    setShowBuilder(true);
-    setError(null);
-    localStorage.removeItem(COURSE_KEY);
-    localStorage.removeItem(LESSON_KEY);
+    applySession(null);
   }
 
   async function generate(e?: FormEvent) {
@@ -252,7 +293,9 @@ export default function Home() {
     lessonAbortRef.current = null;
     setLessonLoading(false);
 
+    const epoch = authEpochRef.current;
     const accessToken = await getAccessToken();
+    if (epoch !== authEpochRef.current) return;
     if (!accessToken) {
       setError("Please sign in to generate a course.");
       return;
@@ -278,9 +321,9 @@ export default function Home() {
       const data = await res.json().catch(() => ({}));
       if (controller.signal.aborted || generateAbortRef.current !== controller) return;
       if (res.status === 401) {
-        setSession(null);
-        setShowBuilder(true);
-        throw new Error("Your session expired. Please sign in again.");
+        applySession(null);
+        setError("Your session expired. Please sign in again.");
+        return;
       }
       if (!res.ok) throw new Error(formatApiError(data.error, "Generation failed"));
       lessonCacheRef.current.clear();
@@ -307,7 +350,9 @@ export default function Home() {
     const targetIndex = course.nodes.findIndex((node) => node.id === moduleId);
     if (targetIndex === -1) return;
     const target = course.nodes[targetIndex];
+    const epoch = authEpochRef.current;
     const accessToken = await getAccessToken();
+    if (epoch !== authEpochRef.current) return;
     if (!accessToken) {
       setError("Please sign in to add lessons.");
       return;
@@ -340,9 +385,9 @@ export default function Home() {
       const data = await res.json().catch(() => ({}));
       if (controller.signal.aborted || generateAbortRef.current !== controller) return;
       if (res.status === 401) {
-        setSession(null);
-        setShowBuilder(true);
-        throw new Error("Your session expired. Please sign in again.");
+        applySession(null);
+        setError("Your session expired. Please sign in again.");
+        return;
       }
       if (!res.ok) throw new Error(formatApiError(data.error, "Could not add lessons"));
       const lessons = Array.isArray(data.course?.nodes) ? data.course.nodes as CourseNode[] : [];
@@ -415,9 +460,9 @@ export default function Home() {
       const data = await res.json().catch(() => ({}));
       if (controller.signal.aborted || lessonAbortRef.current !== controller) return;
       if (res.status === 401) {
-        setSession(null);
-        setShowBuilder(true);
-        throw new Error("Your session expired. Please sign in again.");
+        applySession(null);
+        setError("Your session expired. Please sign in again.");
+        return;
       }
       if (!res.ok) throw new Error(formatApiError(data.error, "Lesson generation failed"));
       lessonCacheRef.current.set(cacheKey, data.lesson);
